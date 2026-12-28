@@ -11,6 +11,7 @@ const UID_COOKIE = 'sw_uid';
 const PREF_SELECTS = [
   'model-select',
   'model-tier-select',
+  'voice-thinking-select',
   'smart-shapes-select',
   'edge-snap-select',
   'graph-grid-select',

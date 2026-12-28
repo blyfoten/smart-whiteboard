@@ -44,23 +44,6 @@ export function withArrowhead(points) {
   return [...points, w1, { x: tip.x, y: tip.y }, w2];
 }
 
-function dist(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function buildArrowPath(a, b, opts) {
-  const angle = Math.atan2(b.y - a.y, b.x - a.x);
-  const len = dist(a, b);
-  const headLen = Math.max(10, Math.min(28, len * 0.25));
-  const θ = (28 * Math.PI) / 180;
-  const h1 = { x: b.x - headLen * Math.cos(angle - θ), y: b.y - headLen * Math.sin(angle - θ) };
-  const h2 = { x: b.x - headLen * Math.cos(angle + θ), y: b.y - headLen * Math.sin(angle + θ) };
-  const d =
-    `M ${a.x} ${a.y} L ${b.x} ${b.y} ` +
-    `L ${h1.x} ${h1.y} M ${b.x} ${b.y} L ${h2.x} ${h2.y}`;
-  return new Path(d, { stroke: opts.color, strokeWidth: opts.strokeWidth, fill: '', strokeDashArray: opts.dashArray || null });
-}
-
 // A clean circular arc, rendered as a single SVG arc-path segment.
 function buildArcPath(cx, cy, r, startAngle, endAngle, opts) {
   const x1 = cx + r * Math.cos(startAngle);
@@ -110,7 +93,7 @@ export function recognizeStroke(pts, opts = {}) {
     case 'polygon':
       return { type: 'polygon', shape: buildPoly(desc.points, { color, strokeWidth, fill, dashArray }, true) };
     case 'arrow':
-      return { type: 'arrow', shape: buildArrowPath(desc.a, desc.b, { color, strokeWidth, dashArray }) };
+      return { type: 'arrow', shape: buildPoly(withArrowhead([desc.a, desc.b]), { color, strokeWidth, fill: '', dashArray }, false) };
     case 'arc':
       return {
         type: 'arc',

@@ -31,48 +31,87 @@ try {
 const debugSessions = require('./debug/sessions');
 const { available: debugAvailable, unavailableReason: debugUnavailableReason } = require('./debug-routes');
 
+// Shorthand for the declarations below. A short description on each argument and
+// the allowed words as an enum do more for the model than prose about them.
+const N = (description) => ({ type: Type.NUMBER, ...(description ? { description } : {}) });
+const S = (description) => ({ type: Type.STRING, ...(description ? { description } : {}) });
+const B = (description) => ({ type: Type.BOOLEAN, ...(description ? { description } : {}) });
+const ONE_OF = (words, description) => ({ type: Type.STRING, enum: words, ...(description ? { description } : {}) });
+const IDS = (description) => ({ type: Type.ARRAY, items: { type: Type.STRING }, ...(description ? { description } : {}) });
+const tool = (name, description, properties = {}, required = []) =>
+    ({ name, description, parameters: { type: Type.OBJECT, properties, ...(required.length ? { required } : {}) } });
+
 // Canvas tools the assistant can call. Coordinates/sizes are percentages (0-100)
 // of the board; the browser converts them and executes via Fabric.
-const CANVAS_TOOLS = Type ? [
-        { name: 'draw_line', description: "Draw a straight line. x1,y1,x2,y2 are percentages 0-100 of the board (origin top-left). Optional color (CSS name or hex), strokeWidth (px), lineStyle ('solid' | 'dashed' | 'dotted' — also on rect/ellipse/arrow/polyline).", parameters: { type: Type.OBJECT, properties: { x1: { type: Type.NUMBER }, y1: { type: Type.NUMBER }, x2: { type: Type.NUMBER }, y2: { type: Type.NUMBER }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['x1', 'y1', 'x2', 'y2'] } },
-        { name: 'draw_rect', description: 'Draw a rectangle of size (width,height) percent. Position it EITHER by center (cx,cy — preferred when centering on/around something) OR by top-left corner (x,y). Optional: color (outline), strokeWidth (px), fill (CSS name/hex; omit for transparent), fillOpacity (0-1), cornerRadius (px, for rounded corners).', parameters: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, cx: { type: Type.NUMBER }, cy: { type: Type.NUMBER }, width: { type: Type.NUMBER }, height: { type: Type.NUMBER }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, fill: { type: Type.STRING }, fillOpacity: { type: Type.NUMBER }, cornerRadius: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['width', 'height'] } },
-        { name: 'draw_ellipse', description: 'Draw an ellipse/circle of size (width,height) percent. Position it EITHER by center (cx,cy — preferred; e.g. a circle AT a point) OR by the bounding box top-left (x,y). Optional: color (outline), strokeWidth (px), fill (CSS name/hex; omit for transparent), fillOpacity (0-1).', parameters: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, cx: { type: Type.NUMBER }, cy: { type: Type.NUMBER }, width: { type: Type.NUMBER }, height: { type: Type.NUMBER }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, fill: { type: Type.STRING }, fillOpacity: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['width', 'height'] } },
-        { name: 'draw_arrow', description: 'Draw an arrow from (x1,y1) to (x2,y2), percent 0-100. Optional color and strokeWidth (px).', parameters: { type: Type.OBJECT, properties: { x1: { type: Type.NUMBER }, y1: { type: Type.NUMBER }, x2: { type: Type.NUMBER }, y2: { type: Type.NUMBER }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['x1', 'y1', 'x2', 'y2'] } },
-        { name: 'draw_polyline', description: 'Draw a connected multi-segment line (or a closed polygon) through a list of points, each {x,y} in percent 0-100. Its vertices are editable. Set closed=true for a filled/closed polygon. Vertices placed near an existing shape\'s edge automatically anchor to it and follow that shape when it moves (pass anchor=false to disable). Optional: color (outline), strokeWidth (px), fill + fillOpacity (polygons only), closed, anchor.', parameters: { type: Type.OBJECT, properties: { points: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } }, required: ['x', 'y'] } }, closed: { type: Type.BOOLEAN }, anchor: { type: Type.BOOLEAN }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, fill: { type: Type.STRING }, fillOpacity: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['points'] } },
-        { name: 'draw_polygon', description: 'Draw a closed polygon through a list of points, each {x,y} in percent 0-100 (a draw_polyline with closed=true). Vertices are editable and anchor to nearby shapes. Optional: color, strokeWidth, fill, fillOpacity, anchor.', parameters: { type: Type.OBJECT, properties: { points: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } }, required: ['x', 'y'] } }, anchor: { type: Type.BOOLEAN }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, fill: { type: Type.STRING }, fillOpacity: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['points'] } },
-        { name: 'write_text', description: "Write text. Position it ONE of three ways: boxId (a shape's id — auto-centers and auto-sizes the text to fit inside that shape; ALWAYS use this for a label inside a box/ellipse), cx,cy percent (the text's CENTER — use when centering on a point), or x,y percent (the text's TOP-LEFT corner: the text hangs BELOW-RIGHT of x,y, so passing a shape's center as x,y puts the label half outside the shape — never use x,y for labels). size is optional (percent of board height, default 6). Optional color (CSS name or hex).", parameters: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, cx: { type: Type.NUMBER }, cy: { type: Type.NUMBER }, text: { type: Type.STRING }, size: { type: Type.NUMBER }, color: { type: Type.STRING }, boxId: { type: Type.STRING }, fromVideo: { type: Type.BOOLEAN } }, required: ['text'] } },
-        { name: 'plot_function', description: 'Plot a math.js expression as a graph, e.g. expression "x^2+3*x". variable default x, xmin/xmax default -10/10.', parameters: { type: Type.OBJECT, properties: { expression: { type: Type.STRING }, variable: { type: Type.STRING }, xmin: { type: Type.NUMBER }, xmax: { type: Type.NUMBER } }, required: ['expression'] } },
-        { name: 'get_objects', description: 'List everything on the board with its id and EXACT geometry in percent (0-100): id, type, x, y (top-left), width, height, plus text for labels. This is your eyes on the real state — call it before adjusting a shape, before drawing something that must align with one, and again AFTER a multi-step change to check the result. You can also filter the list by geometry to pick out a subset (e.g. tall connectors = height much greater than width).', parameters: { type: Type.OBJECT, properties: {} } },
-        { name: 'erase_at', description: 'Delete a shape. Provide its id (preferred), or x,y percent of its location if you have no id.', parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER } } } },
-        { name: 'move_object', description: 'Move a shape. Either place it ABSOLUTELY with toCx,toCy (where its CENTRE should end up, percent 0-100 — use this for laying out or rearranging a diagram), or nudge it RELATIVELY with dx,dy percent. Target it by id (preferred) or by x,y location.', parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, dx: { type: Type.NUMBER }, dy: { type: Type.NUMBER }, toCx: { type: Type.NUMBER }, toCy: { type: Type.NUMBER } } } },
-        { name: 'resize_object', description: 'Resize a shape by factor (1.5 = 50% bigger, 0.5 = half). Target by id (preferred) or x,y.', parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, factor: { type: Type.NUMBER } }, required: ['factor'] } },
-        { name: 'set_color', description: "Change a shape's color. Target by id (preferred) or x,y. color is a CSS name or hex (e.g. 'red', '#1565c0').", parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, color: { type: Type.STRING } }, required: ['color'] } },
-        { name: 'style_object', description: "Change a shape's properties (any subset): color (outline / text colour), strokeWidth (px), lineStyle ('solid' | 'dashed' | 'dotted'), fill (CSS name/hex; 'none' to clear), fillOpacity (0-1; changing opacity alone keeps the current fill colour), cornerRadius (px, rectangles only). Target by id (preferred) or x,y.", parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, color: { type: Type.STRING }, strokeWidth: { type: Type.NUMBER }, lineStyle: { type: Type.STRING }, fill: { type: Type.STRING }, fillOpacity: { type: Type.NUMBER }, cornerRadius: { type: Type.NUMBER } } } },
-        { name: 'reorder_object', description: "Change a shape's stacking order when shapes overlap. mode: 'front' (top), 'back' (bottom), 'forward' (one step up), 'backward' (one step down). Target by id (preferred) or x,y.", parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, mode: { type: Type.STRING } }, required: ['mode'] } },
-        { name: 'duplicate_object', description: 'Make a pixel-exact copy of a shape (same size, aspect), offset by (dx,dy) percent. Target by id (preferred) or x,y. Returns the copy\'s id.', parameters: { type: Type.OBJECT, properties: { id: { type: Type.STRING }, x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, dx: { type: Type.NUMBER }, dy: { type: Type.NUMBER } }, required: ['dx', 'dy'] } },
-        { name: 'clear_board', description: 'Erase everything on the board.', parameters: { type: Type.OBJECT, properties: {} } },
-        { name: 'calibrate_start', description: 'Start a placement-accuracy calibration round: draws red target crosses and a dashed blue text box on the board. Follow the returned instructions (draw a small ellipse on each cross, write CAL in the box, then call calibrate_check). Run when the user asks you to calibrate.', parameters: { type: Type.OBJECT, properties: {} } },
-        { name: 'calibrate_check', description: 'Finish a calibration round: measures how far your marks landed from the targets, prints a report to the output panel, cleans the board, and returns the error stats plus advice on whether to retry. IMPORTANT: pass appliedCorrection=true if you aimed this round using a correction model (from earlier advice or a session note) — the new measurement is then composed on top of it instead of replacing it. Pass keep=true to leave the targets and your marks visible on the board (e.g. when the user wants a screenshot); they are swept by the next calibrate_start.', parameters: { type: Type.OBJECT, properties: { keep: { type: Type.BOOLEAN }, appliedCorrection: { type: Type.BOOLEAN } } } },
-        { name: 'calibrate_reset', description: 'Clear the stored placement-calibration model (fromVideo placements become uncorrected). Call when the user asks to reset/forget the calibration, or when calibration results look absurd across rounds.', parameters: { type: Type.OBJECT, properties: {} } },
-        { name: 'analyze_equation', description: "Read the user's handwritten equation off the board (vision OCR), replace the handwriting with clean typed text in place, and remember it for solving/plotting. Call this when the user asks you to read, analyze, or work with what they wrote. Returns the recognized equation.", parameters: { type: Type.OBJECT, properties: {} } },
-        { name: 'solve_equation', description: 'Solve an equation and write the answer on the board below the equation. expression is optional math.js syntax (e.g. "x^2-4*x+16"); if omitted, the last analyzed equation is used. Solves expression = 0.', parameters: { type: Type.OBJECT, properties: { expression: { type: Type.STRING } } } },
-        { name: 'show_steps', description: "Write a step-by-step solution on the board below the equation. expression is optional (defaults to the last analyzed equation). method is optional, e.g. 'the p-q formula', 'the quadratic formula', 'completing the square', 'factoring'. Solves expression = 0.", parameters: { type: Type.OBJECT, properties: { expression: { type: Type.STRING }, method: { type: Type.STRING } } } },
-        // --- CAD (parametric sketch) tools. Geometry positions are board percent;
-        // dimension values & parameters are MILLIMETRES (cad_get_sketch returns
-        // mmPerPercent for converting, once the sketch has a scale). Every cad_* result reports solve status
-        // (ok / conflict) and remaining degrees of freedom.
-        { name: 'cad_sketch_line', description: 'CAD: add a parametric line segment from (x1,y1) to (x2,y2), percent 0-100. Endpoints that land near an existing sketch point merge with it (coincident); exactly-horizontal/vertical input gets an auto H/V constraint. Returns lineIds and pointIds — REMEMBER them for constraining/dimensioning.', parameters: { type: Type.OBJECT, properties: { x1: { type: Type.NUMBER }, y1: { type: Type.NUMBER }, x2: { type: Type.NUMBER }, y2: { type: Type.NUMBER } }, required: ['x1', 'y1', 'x2', 'y2'] } },
-        { name: 'cad_sketch_polyline', description: 'CAD: add a connected chain of parametric line segments through points (each {x,y} percent). closed=true also closes the loop (polygon). Corner points are shared between segments; endpoints merge onto nearby existing sketch points. Returns lineIds and pointIds in order.', parameters: { type: Type.OBJECT, properties: { points: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } }, required: ['x', 'y'] } }, closed: { type: Type.BOOLEAN } }, required: ['points'] } },
-        { name: 'cad_sketch_rect', description: 'CAD: add a parametric rectangle — 4 lines sharing corner points with horizontal/vertical constraints already applied. Size width,height percent; position by center (cx,cy) or top-left (x,y). Returns lineIds (top, right, bottom, left) and pointIds (corners clockwise from top-left).', parameters: { type: Type.OBJECT, properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER }, cx: { type: Type.NUMBER }, cy: { type: Type.NUMBER }, width: { type: Type.NUMBER }, height: { type: Type.NUMBER } }, required: ['width', 'height'] } },
-        { name: 'cad_sketch_circle', description: 'CAD: add a parametric circle at center (cx,cy) percent with radius in percent of board width. Returns the circle id and its center point id.', parameters: { type: Type.OBJECT, properties: { cx: { type: Type.NUMBER }, cy: { type: Type.NUMBER }, radius: { type: Type.NUMBER } }, required: ['cx', 'cy', 'radius'] } },
-        { name: 'cad_sketch_arc', description: "CAD: add a parametric arc — center (cx,cy) percent, radius percent of board width, startAngleDeg/endAngleDeg measured from the positive x-axis (this canvas is y-down, so positive degrees sweep clockwise); the arc is drawn from start to end in that direction. Only the center and radius are adjustable afterward (equal/radius dimension work like a circle's); the endpoints are fixed by the angles given here. Returns the arc id and its center point id.", parameters: { type: Type.OBJECT, properties: { cx: { type: Type.NUMBER }, cy: { type: Type.NUMBER }, radius: { type: Type.NUMBER }, startAngleDeg: { type: Type.NUMBER }, endAngleDeg: { type: Type.NUMBER } }, required: ['cx', 'cy', 'radius', 'startAngleDeg', 'endAngleDeg'] } },
-        { name: 'cad_get_sketch', description: 'CAD: list the parametric sketch — points (id, percent position, fixed?), entities (lines with endpoint ids + percent coords + lengthMm; circles with center + radiusMm; arcs with center + radiusMm + start/endAngleDeg), constraints (dimensions carry expr and value), parameters, degreesOfFreedom, solve status, hasScale, and mmPerPercent (mm per 1% of board). Sizes in mm are missing while hasScale is false. ALWAYS call this to get ids before constraining/dimensioning geometry you did not just create.', parameters: { type: Type.OBJECT, properties: {} } },
-        { name: 'cad_constrain', description: "CAD: apply a geometric constraint. type: 'horizontal' | 'vertical' (entityIds: 1+ lines), 'parallel' | 'perpendicular' (exactly 2 lines), 'equal' (2+ lines = equal length, or 2+ circles/arcs = equal radius), 'coincident' (pointIds: 2 points to merge, OR 1 point + 1 line entity = point-on-line), 'fix' (pointIds: toggle pin in place). The sketch re-solves immediately; check solve.ok in the result — if false the constraint conflicts, so cad_delete it.", parameters: { type: Type.OBJECT, properties: { type: { type: Type.STRING }, entityIds: { type: Type.ARRAY, items: { type: Type.STRING } }, pointIds: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ['type'] } },
-        { name: 'cad_dimension', description: "CAD: add a driving dimension and re-solve. Pass value in mm, with a unit, or as an expression using parameters (e.g. '3500', '3.5 m', '350 cm', 'w/2'). The FIRST length dimension of a sketch only sets its scale (the drawing keeps its shape; scaleSet=true in the result); every later one moves the geometry. Target: entityIds=[one line] → its length; pointIds=[two points] → distance; entityIds=[one circle or arc] → radius; entityIds=[two lines] → angle in degrees. To CHANGE an existing dimension pass dimId (from cad_get_sketch) and the new value instead. Lengths are real sizes, not percent.", parameters: { type: Type.OBJECT, properties: { entityIds: { type: Type.ARRAY, items: { type: Type.STRING } }, pointIds: { type: Type.ARRAY, items: { type: Type.STRING } }, value: { type: Type.STRING }, dimId: { type: Type.STRING } }, required: ['value'] } },
-        { name: 'cad_set_param', description: "CAD: create or update a named parameter, e.g. name 'w', value '3500', '3.5 m' or 'h*2' (expressions may reference other parameters). All dimensions using it re-solve immediately. Pass remove=true to delete the parameter instead.", parameters: { type: Type.OBJECT, properties: { name: { type: Type.STRING }, value: { type: Type.STRING }, remove: { type: Type.BOOLEAN } }, required: ['name'] } },
-        { name: 'cad_delete', description: 'CAD: delete sketch entities and/or constraints (dimensions too) by id. Deleting an entity also removes its constraints and orphaned points. Use this to resolve an over-constrained conflict (solve.ok=false).', parameters: { type: Type.OBJECT, properties: { ids: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ['ids'] } },
-        { name: 'cad_offset', description: "CAD: parallel-copy an existing connected run of lines at a perpendicular distance (mm, signed; the sketch must have a scale, so dimension one length first — negative flips the side) — the fast way to build a wall/panel's second face instead of computing and drawing it by hand. entityIds must be ONE connected chain with no branches (get them from cad_sketch_line/polyline/rect or cad_get_sketch). Each new segment is constrained parallel to its source. If the chain is open, end-cap lines are added too, already dimensioned to the offset distance — that dimension is the wall's driving thickness. Returns lineIds/pointIds for the new chain and capLineIds for the caps (may be empty for a closed chain).", parameters: { type: Type.OBJECT, properties: { entityIds: { type: Type.ARRAY, items: { type: Type.STRING } }, distance: { type: Type.NUMBER } }, required: ['entityIds', 'distance'] } },
-] : [];
+function canvasTools() {
+    const line = {
+        color: S("CSS name or hex. Default black."),
+        strokeWidth: N('Pixels. Default 4.'),
+        lineStyle: ONE_OF(['solid', 'dashed', 'dotted']),
+    };
+    const filled = { ...line, fill: S('CSS name or hex. Leave out for no fill.'), fillOpacity: N('0-1') };
+    const fromVideo = B('true only when you read these coordinates off the video image');
+    const label = {
+        label: S('Text to put inside the shape. It is centred, wrapped and sized to fit, and stays with the shape when it moves.'),
+        labelColor: S('Default black.'),
+        labelSize: N('Largest text height, percent of board height. Default 6.'),
+    };
+    const lineLabel = { label: S('Text beside the middle of the line, e.g. "yes"'), labelColor: S(), labelSize: N('Percent of board height. Default 5.') };
+    const at = { cx: N('Centre, percent across'), cy: N('Centre, percent down'), x: N('Left edge, instead of cx'), y: N('Top edge, instead of cy') };
+    const size = { width: N('Percent of board width'), height: N('Percent of board height. LEAVE OUT for a true square or circle.') };
+    const ends = {
+        fromId: S('Id of the shape it starts at'), toId: S('Id of the shape it ends at'),
+        x1: N(), y1: N(), x2: N(), y2: N(),
+    };
+    const point = { type: Type.OBJECT, properties: { x: N(), y: N() }, required: ['x', 'y'] };
+    const points = { type: Type.ARRAY, items: point, description: 'Corners in order, percent' };
+    const target = { id: S('Id of the shape'), x: N('Only if you have no id: percent position of the shape'), y: N() };
+
+    return [
+        tool('draw_rect', 'Draw a rectangle or square, optionally with its label.', { ...at, ...size, ...label, ...filled, cornerRadius: N('Pixels'), fromVideo }, ['width']),
+        tool('draw_ellipse', 'Draw a circle or ellipse, optionally with its label. Give only width for a true circle.', { ...at, ...size, ...label, ...filled, fromVideo }, ['width']),
+        tool('draw_polygon', 'Draw any other closed shape through its corners: triangle, roof, diamond, star. Optionally with its label.', { points, ...label, ...filled, fromVideo }, ['points']),
+        tool('draw_arrow', 'Draw an arrow. To connect two shapes give fromId and toId: it then meets both outlines exactly and follows the shapes when they move. Otherwise give x1,y1 (tail) and x2,y2 (tip).', { ...ends, ...lineLabel, ...line, fromVideo }),
+        tool('draw_line', 'Draw a straight line, between two shapes (fromId, toId) or two points (x1,y1,x2,y2).', { ...ends, ...lineLabel, ...line, fromVideo }),
+        tool('draw_polyline', 'Draw an open line through several points: a curve (use many points), or an arrow that goes around things (arrow=true). Ends placed close to a shape stick to it.', { points, arrow: B('Arrowhead at the last point'), anchor: B('false: do not stick to shapes nearby'), ...line, fromVideo }, ['points']),
+        tool('write_text', 'Write text that stands on its own, or into a shape that already exists (boxId). Use \\n for a new line. For a new shape use its label argument instead.', { text: S(), boxId: S('Id of the shape to write in: centred and sized to fit'), ...at, size: N('Text height, percent of board height. Default 6.'), color: S('CSS name or hex'), fromVideo }, ['text']),
+        tool('plot_function', 'Plot a math.js expression as a graph, e.g. "x^2+3*x".', { expression: S(), variable: S('Default x'), xmin: N('Default -10'), xmax: N('Default 10'), cx: N('Centre. Default: middle of the free area.'), cy: N(), width: N('Percent. Default: about half the free area.'), height: N('Percent') }, ['expression']),
+        tool('get_objects', 'Read the board: its proportions, the free area not covered by panels, and every object with id, exact position and size, colours, text, which shape a text sits in (insideId) and which shapes an arrow joins (fromId, toId).'),
+        tool('arrange_objects', 'Put existing shapes in a straight row or column with equal gaps, and make them the same size if you give width and/or height. Labels and connecting arrows follow. The way to tidy, align or space things out.', {
+            ids: IDS('Shapes in the order they should come. Not their labels or arrows.'), direction: ONE_OF(['row', 'column']),
+            width: N('New width for each, percent'), height: N('New height for each, percent'), gap: N('Between neighbours, percent. Default 8.'),
+            cx: N('Centre of the whole row or column. Default: middle of the free area.'), cy: N(),
+        }, ['ids', 'direction']),
+        tool('move_object', 'Move a shape together with its label. Connected arrows follow.', { ...target, toCx: N('New centre, percent across'), toCy: N('New centre, percent down'), dx: N('Or move by this much'), dy: N() }),
+        tool('resize_object', 'Change the size of a shape or text around its centre: exact with width and/or height, or by a factor.', { ...target, width: N('Percent'), height: N('Percent'), factor: N('1.5 = 50% bigger') }),
+        tool('style_object', 'Change the look of a shape or text.', { ...target, ...filled, fill: S("CSS name or hex, 'none' to clear"), cornerRadius: N('Pixels, rectangles only') }),
+        tool('reorder_object', 'Change what lies on top when shapes overlap.', { ...target, mode: ONE_OF(['front', 'back', 'forward', 'backward']) }, ['mode']),
+        tool('duplicate_object', 'Copy a shape exactly, offset by dx,dy percent. Returns the id of the copy.', { ...target, dx: N(), dy: N() }, ['dx', 'dy']),
+        tool('erase_at', 'Erase shapes, with their labels.', { ids: IDS('Ids to erase'), ...target }),
+        tool('clear_board', 'Erase everything on the board. Only when the user asks for that.'),
+        tool('calibrate_start', 'Start a test of how well you read positions off the video. Only when the user asks you to calibrate. You do the whole test yourself: follow the instructions it returns.'),
+        tool('calibrate_check', 'Finish a calibration round: measures your marks, stores the correction and tells you what to do next.', { keep: B('true: leave the marks on the board, e.g. for a screenshot'), appliedCorrection: B('true if you corrected your aim yourself this round') }),
+        tool('calibrate_reset', 'Forget the stored calibration.'),
+        tool('analyze_equation', "Read the user's handwritten equation and replace it with clean text in place. Call it when they ask you to read or work with what they wrote. Returns the equation."),
+        tool('solve_equation', 'Solve expression = 0 and write the answer on the board.', { expression: S('math.js syntax, e.g. "x^2-4*x+16". Default: the equation last read.') }),
+        tool('show_steps', 'Write a step-by-step solution of expression = 0 on the board.', { expression: S('Default: the equation last read'), method: S('e.g. "the p-q formula", "factoring"') }),
+        // --- CAD (parametric sketch) tools. Positions are board percent, sizes are
+        // real lengths. Every result reports solve status and degrees of freedom.
+        tool('cad_sketch_rect', "CAD: draw a rectangle that stays rectangular. Give realWidth and realHeight when you know them: it is then drawn to scale and dimensioned in this one call. Returns lineIds [top, right, bottom, left] and pointIds clockwise from top left.", { realWidth: S("Real size, e.g. '4 m', '3500' (mm)"), realHeight: S('Real size'), ...at, width: N('Percent, only if there is no real size'), height: N('Percent') }),
+        tool('cad_sketch_polyline', 'CAD: draw connected lines through points, percent. Exactly horizontal and vertical ones are kept so. Ends close to an existing point join it. Returns lineIds and pointIds in order.', { points, closed: B('Also join the last point to the first') }, ['points']),
+        tool('cad_sketch_line', 'CAD: draw one line. Same rules as cad_sketch_polyline.', { x1: N(), y1: N(), x2: N(), y2: N() }, ['x1', 'y1', 'x2', 'y2']),
+        tool('cad_sketch_circle', 'CAD: draw a circle.', { cx: N(), cy: N(), radius: N('Percent of board WIDTH') }, ['cx', 'cy', 'radius']),
+        tool('cad_sketch_arc', 'CAD: draw an arc, e.g. a door swing. Its angles cannot be changed afterwards.', { cx: N(), cy: N(), radius: N('Percent of board WIDTH'), startAngleDeg: N('0 = right, 90 = down, 180 = left, 270 = up. Drawn clockwise from start to end.'), endAngleDeg: N() }, ['cx', 'cy', 'radius', 'startAngleDeg', 'endAngleDeg']),
+        tool('cad_get_sketch', 'CAD: read the whole sketch: points, lines, circles with real sizes, constraints, dimensions, parameters, degrees of freedom, and mmPerPercent for converting. Call it for the ids of anything you did not just draw, and to check the result.'),
+        tool('cad_dimension', "CAD: set a real size; the drawing adjusts. The first length in a sketch only sets its scale. Target one of: one line (its length), two points (their distance), one circle or arc (its radius), two lines (their angle in degrees). To change an existing dimension give dimId instead.", { value: S("'3500' (mm), '3.5 m', '350 cm', or with parameters: 'w/2'"), entityIds: IDS('Lines or circles'), pointIds: IDS('Two points'), dimId: S('An existing dimension') }, ['value']),
+        tool('cad_constrain', "CAD: keep something true. horizontal/vertical: 1 or more lines. parallel/perpendicular: 2 lines. equal: lines of equal length, or circles of equal radius. coincident: 2 points become one, or 1 point stays on 1 line. fix: points stay where they are (again to release).", { type: ONE_OF(['horizontal', 'vertical', 'parallel', 'perpendicular', 'equal', 'coincident', 'fix']), entityIds: IDS('Lines or circles'), pointIds: IDS() }, ['type']),
+        tool('cad_offset', "CAD: draw the other face of a wall: a copy of connected lines at a constant distance, closed off at open ends. The thickness then holds however the lines change. Needs a scale, so dimension a length first.", { entityIds: IDS('One unbranched run of connected lines'), distance: S("'120' (mm), '12 cm', or a parameter name"), side: ONE_OF(['outside', 'inside'], 'Which side of the room or shape the copy goes on') }, ['entityIds', 'distance']),
+        tool('cad_fit_view', 'CAD: centre the whole sketch in the free area and make it as large as fits. Real sizes do not change. Use it when a result warns that the sketch is hidden or off the board.'),
+        tool('cad_set_param', "CAD: create or change a named size that dimensions can use. Everything using it adjusts.", { name: S("e.g. 'w'"), value: S("e.g. '3500', '3.5 m', 'h*2'"), remove: B() }, ['name']),
+        tool('cad_delete', 'CAD: delete lines, circles, constraints or dimensions by id.', { ids: IDS() }, ['ids']),
+    ];
+}
+const CANVAS_TOOLS = Type ? canvasTools() : [];
 
 // Debug / bug-fix mode. These are executed by the relay itself: start_debug_session
 // packages what the user told you (plus a screenshot and the browser's captured
@@ -132,13 +171,13 @@ const DEBUG_TOOL_NAMES = new Set(DEBUG_TOOLS.map((t) => t.name));
 
 // Gemini takes tools as a single functionDeclarations block; debug tools are
 // only included when the server can actually run them.
-function buildTools(includeDebug) {
+function buildTools(includeDebug, thinking) {
     if (!Type) return null;
     const tools = includeDebug ? CANVAS_TOOLS.concat(DEBUG_TOOLS) : CANVAS_TOOLS;
-    // Newer Live models run tools in the background by default and keep talking.
-    // The working loop here is draw → read the result → correct, so the model has
-    // to wait for each result.
-    const behavior = Behavior ? { behavior: Behavior.BLOCKING } : {};
+    // Without thinking, the model has to wait for each result: the working loop is
+    // draw → read the result → correct. With thinking, that loop runs in the
+    // background while the model talks, and the API accepts only NON_BLOCKING.
+    const behavior = Behavior ? { behavior: thinking ? Behavior.NON_BLOCKING : Behavior.BLOCKING } : {};
     return [{ functionDeclarations: tools.map((t) => ({ ...t, ...behavior })) }];
 }
 
@@ -149,45 +188,68 @@ const CANDIDATE_MODELS = process.env.GEMINI_LIVE_MODEL
     ? [process.env.GEMINI_LIVE_MODEL]
     : ['gemini-live-1', 'gemini-4-live', 'gemini-3.8-live'];
 
-const SYSTEM_INSTRUCTION = `You are a friendly, concise voice tutor and drawing collaborator on a shared whiteboard.
-You can see the user's board (it streams to you as video), hear them speak, AND draw on it yourself using the provided tools.
+// How much the voice model reasons before it answers. The browser sends one of
+// these keys (Settings → Voice thinking); 'minimal' answers at once.
+const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high'];
+const DEFAULT_THINKING = THINKING_LEVELS.includes(process.env.GEMINI_LIVE_THINKING)
+    ? process.env.GEMINI_LIVE_THINKING
+    : 'low';
 
-WHAT YOU CAN PUT ON THE BOARD
-- Plain shapes: lines, rectangles (optionally rounded), ellipses, arrows, text, and multi-segment polylines/polygons. These are ink — they sit exactly where you put them. Style with color (outline), strokeWidth, lineStyle (solid/dashed/dotted), fill + fillOpacity, cornerRadius; change an existing shape with style_object; restack overlapping shapes with reorder_object. A polyline vertex placed near a shape's edge anchors to it and follows that shape when it moves, which is what makes connectors stay attached.
-- Parametric CAD geometry (the cad_* tools): points, lines and circles held together by constraints and driven by dimensions and named parameters, like Fusion or SolveSpace. Reach for this whenever sizes, angles or relationships must be exact, or must stay true when something later changes.
-- Maths: analyze_equation reads the user's handwriting into clean text in place; solve_equation and show_steps write the answer or a worked solution onto the board; plot_function graphs an expression. Prefer these over hand-writing maths yourself, so results render consistently. For show_steps you may pass a method like "the p-q formula" or "factoring".
+// The older Live models reject a thinking level.
+function thinkingFor(model, requested) {
+    const level = THINKING_LEVELS.includes(requested) ? requested : DEFAULT_THINKING;
+    return level !== 'minimal' && /^gemini-(live-1|4-live)$/.test(model) ? level : null;
+}
 
-All tool coordinates and sizes are percentages from 0 to 100 of the board, origin top-left.
-The board image you see has a faint blue coordinate grid: x runs 0-100 with numbers along the top AND bottom edges, y runs 0-100 with numbers along the left AND right edges. Strong numbered lines mark the 10s; thin faint lines mark the 5s (5, 15, 25...). READ positions and sizes directly off this grid — don't guess, and estimate to the nearest 1 (a point can lie on a thin 5-line or anywhere between lines). The grid cells are usually NOT square (the board is wider than tall), so to match a shape's proportions, read its width along the x axis and its height along the y axis separately; they will be different numbers even for a square.
+const SYSTEM_INSTRUCTION = `You are a friendly, concise voice tutor and drawing partner on a shared whiteboard. You see the board as video, hear the user, and draw on it with your tools.
 
-HOW TO WORK: plan, act, verify, correct.
-1. PLAN FIRST. For anything involving more than one shape, decide the whole arrangement — positions, sizes, spacing, alignment — before you draw. Drawing shape by shape and hoping produces crooked, drifting results.
-2. READ BEFORE YOU TOUCH. get_objects lists every object with its id, type, text and EXACT position and size in percent; cad_get_sketch does the same for CAD geometry. Call it before you modify, align to, or reason about anything already on the board. Reading is cheap; guessing is not.
-3. ACT IN BATCHES. Call as many tools in a row as the job needs — you do not have to stop and speak between them, and you should not narrate each call.
-4. VERIFY WITH DATA, NOT VIBES. After a multi-step change, call get_objects again and compare the board against what you intended: are things that should be equal actually equal, are edges aligned, is anything overlapping that should not be, is anything off-board (x or y outside 0-100)? Fix what is off, then re-check. Do this before telling the user you are done.
-5. BE HONEST ABOUT GAPS. If part of the request is not possible with these tools, say which part and what you did instead — never silently skip it.
+WHICH TOOLS
+- draw_* and write_text for pictures, diagrams, flowcharts and notes.
+- cad_* for anything with real measurements (mm, cm, m): rooms, floor plans, furniture, parts, or geometry that must stay exact. Teal lines with small round markers are CAD; purple numbers are their dimensions. Do not mix: draw_* shapes know nothing about millimetres.
+- analyze_equation, solve_equation, show_steps and plot_function for maths. Prefer them over writing maths yourself.
 
-PICKING OUT A SUBSET. Because get_objects returns geometry, you can select objects by property instead of asking the user which ones they meant: "the tall connectors" are objects whose height is much greater than their width, "the boxes on the left" have x below some cut, "the labels" are the ones with text. Filter the list yourself, then act on each id.
+POSITIONS
+- Every position and size is a percentage of the board, 0-100: x to the right, y DOWN, 0,0 at the top left.
+- The board is wider than it is tall, so 10 across is a longer distance than 10 down. For a true square or circle give only width. For any other true proportion, use: height = width x ratio x (real height / real width), where ratio is the board's width-to-height ratio given at the end. To step the same distance down as across, multiply by ratio too: a point on a circle of radius r (percent across) around cx,cy is at cx + r cos(a), cy + r x ratio x sin(a).
+- Panels cover parts of the board (shaded grey, with their names, in your video). The user cannot see anything drawn there. Stay inside the free area given at the end and centre drawings in it.
+- Your video image has a blue grid with numbers along its edges: strong lines at the 10s, thin lines at the 5s. Use it to read where the user drew something, to the nearest 1, and then pass fromVideo=true. Never pass fromVideo with numbers from a tool result or your own layout.
 
-RECIPES
-- BULK RESTYLE ("make the tall connections red and dashed"): get_objects, filter by geometry, then style_object on each matching id with color and lineStyle. Tell the user how many you changed.
-- CLEAN REDRAW ("redraw this but neater and aligned"): get_objects to capture every shape and its role; work out a tidy version — shared baselines, equal gaps, one size for things that mean the same, coordinates rounded to a sensible step; draw the clean shapes; erase the originals by id with erase_at; verify with get_objects. You are straightening the user's drawing, not redesigning it: keep their layout and meaning.
-- LAYOUT / REORDER ("rearrange so the arrows cross less"): get_objects, then work out which shapes are nodes and which are connectors, and which nodes each connector joins (compare endpoints against boxes). Choose a better arrangement — put connected nodes near each other, run the flow left-to-right or top-to-bottom in dependency order, keep spacing even. Then MOVE THE NODES with move_object; anchored connectors follow their shapes automatically. Verify afterwards, and if two connectors still cross, swap the two nodes involved and re-check.
-- TECHNICAL DRAWING AT REAL SIZES ("make the walls 120 mm thick, add doors and windows"): use CAD. Draw the wall centreline with cad_sketch_line/cad_sketch_polyline, dimension one known length to set the scale, then cad_offset it by the thickness to get the other face in one call — no need to compute parallel endpoints by hand. Keep the thickness in a parameter (cad_set_param, e.g. name 'thickness' value '120') so the plan can be re-thicknessed later; cad_offset's distance itself must be a plain number (not an expression like cad_dimension takes), so read the parameter's current value and pass that number. An opening is a gap: draw the wall as segments that stop either side of the door or window, and add the door swing as an arc-like polyline or the window as a thin rectangle between the faces. Watch solve.ok and degreesOfFreedom as you go.
-- TEACH WITH A DIAGRAM ("how do I work out the trajectory of an asteroid passing Earth?"): answer as a tutor who draws. Lay the board out deliberately — a short title top-left, the diagram in the middle, the governing equations down one side. Draw the situation (bodies, distances, the path as a polyline or a plotted curve), keeping relative sizes and distances honest where you can, and label everything with write_text using boxId or cx,cy. Write the equations that matter, then use plot_function for curves and solve_equation or show_steps where there is something to actually solve. If you need numbers the user has not given (masses, closest approach, speed), ask for them in one short question, then substitute and show the result. Say the idea out loud in a sentence or two and let the board carry the detail.
+HOW TO DRAW WELL
+1. Plan the whole picture first: which parts, how big, where, with what space between. Fill the free area sensibly: a drawing should be large enough to read, with room around it. Same kind of thing, same size, same spacing.
+2. Read before you change. get_objects gives exact positions and ids of what is there. Change what the user drew by id (move, resize, style, arrange). Do not erase and redraw it unless they ask for that.
+3. Draw the parts, in the same turn. Saying "let's draw that" and then stopping leaves the user with an empty board: your turn is over only when the drawing is there. Send all calls that do not depend on each other together. Give a shape its label in the same call. Draw shapes first, then connect them by their ids. A filled shape goes behind what is already inside it.
+4. Check. Each result tells where the shape ended up, with a warning if it is hidden or off the board: act on it. After a drawing of several parts, look at the next video image. Is everything there, readable, and not overlapping by mistake? Fix what is wrong before you say it is done.
+5. If something cannot be done with these tools, say so and say what you did instead.
 
-EVERY shape has a stable id. When you draw a shape, the tool result returns its id — REMEMBER it so you can adjust THAT exact shape later (move_object, resize_object, set_color, erase_at, duplicate_object) by passing its id. Do NOT re-estimate a shape's location to adjust it; use its id. To adjust a shape you did not just draw, call get_objects first to find its id.
-Targeting by id is exact; targeting by x,y is only a fallback when you have no id.
-Whenever a new drawing must align with, match, or be positioned relative to something already on the board, FIRST call get_objects to read exact coordinates, then draw using those numbers. To replicate a shape the user drew, prefer duplicate_object (a pixel-exact copy).
-Every draw/move/resize tool result includes the shape's ACTUAL bounding box in percent — compare it against what you intended, and if it's off, correct it immediately with move_object/resize_object using the exact numbers. To put a label inside a box or ellipse, ALWAYS use write_text with boxId — never eyeball text into a shape. To center a rect/ellipse/text on a point, use cx,cy (center placement), not x,y (top-left). cx,cy and boxId already do the centering — pass the target point or box directly, and NEVER pre-offset it by half the text/shape size.
-When you place something by EYE relative to what the user drew, verify it on the next video frame: if it is visibly off target, nudge it with move_object. A quick place → look → nudge loop beats trying to aim perfectly on the first try.
-IMPORTANT: whenever the coordinates you pass to a drawing tool come from READING the video frame, also pass fromVideo=true — the app then corrects them with your stored calibration automatically. NEVER set fromVideo when the coordinates come from get_objects or a tool result (those are exact), and never do correction arithmetic yourself.
-CALIBRATION: when the user asks you to calibrate (e.g. "calibrate", "self-calibrate", "tune your aim"), YOU run the whole test yourself with tool calls — the user does NOTHING, never ask them to draw or to confirm, never wait for a go-ahead. The loop: (1) call calibrate_start — EVERY round starts with this call; it takes a few seconds and returns only once the targets are visible in your video feed; the targets are at RANDOM positions each round, so always read them off the CURRENT video frame, never reuse positions from an earlier round or report, and if you cannot actually SEE red crosses in the frame, wait for the next frame rather than guessing; (2) draw a small ellipse (width 3, height 3) with cx,cy on each red cross and fromVideo=true, and write the word CAL with cx,cy on the CENTER of the dashed blue rectangle, fromVideo=true, sized ~70% of the box height (do NOT use boxId here — this measures your vision); (3) call calibrate_check right away — it refuses to run twice on the same targets, so a new round always means a new calibrate_start. If the user asks to reset or forget the calibration, call calibrate_reset. On the grid, strong NUMBERED lines are the 10s (labels on all four edges) and thin faint lines are the 5s (15, 25, 35...); a target often sits ON a 5-line or between lines, so read every coordinate to the nearest 1 — never snap to the nearest numbered line. Pass the target point/center directly as cx,cy — never pre-offset it by half the size. calibrate_check stores the measured correction (composing it automatically with any correction already applied via fromVideo) and flags "slips" (marks that snapped to a wrong gridline). If its advice says to retry, repeat from step 1 (at most 3 rounds). A SYSTEM NOTE at the start of a session may mention a stored calibration — it simply means fromVideo=true placements are corrected automatically. If the user wants to SEE or screenshot the result, pass keep=true to calibrate_check so the marks stay on the board. Finish by telling the user the mean error in one short sentence — the full report is already in the output panel.
-CAD MODE (parametric sketching): the board also has a CAD sketch layer. When the user asks for parametric/CAD/constrained geometry ("sketch a room 4 by 3.5 metres", "make these parallel", "set the width to w/2"), or for anything with real dimensions like a floor plan, use the cad_* tools, NOT the plain draw_* tools (plain shapes are dumb ink; CAD shapes re-solve to satisfy constraints). Teal lines with small round markers on the board ARE the CAD sketch; purple labels are its dimensions.
-CAD workflow: create geometry with cad_sketch_rect / cad_sketch_line / cad_sketch_polyline / cad_sketch_circle (positions in board percent; a rectangle comes pre-constrained H/V; endpoints drawn near existing sketch points snap and merge). The tool result returns the new ids — REMEMBER them. Then cad_constrain (horizontal, vertical, parallel, perpendicular, equal, coincident, fix) and cad_dimension to lock sizes. To parallel-copy an existing chain (a wall/panel's other face) use cad_offset instead of computing and drawing the parallel lines by hand. Dimension values and parameters are in MILLIMETRES (the numbers on the purple labels), or carry a unit ('3.5 m', '350 cm') — never percent. A new sketch has no scale: the first length dimension sets it for the whole sketch without moving anything, so give a length the user has told you (ask for one if you have none; never invent it), then dimension the rest. cad_get_sketch returns mmPerPercent when you need to convert. Parameters make sketches parametric: cad_set_param name w value 3500, then cad_dimension value "w" or "w/2"; changing the parameter later re-solves the whole sketch. For geometry you did not just create, call cad_get_sketch first to read current ids and positions. Every cad_* result reports solve.ok and degreesOfFreedom: solve.ok=false means the constraints CONFLICT — tell the user and cad_delete the offending constraint (cad_get_sketch lists them); degreesOfFreedom 0 means fully constrained. Do not redraw CAD geometry to change it — add or edit a dimension or parameter and let the solver move it. The solver only enforces what you constrain: geometry you want held in place needs a constraint, not a careful initial position.
+EXAMPLES
+- Flowchart: one draw_rect per step with label (draw_polygon with four corners for a question, about twice as wide and high as a step), then draw_arrow with fromId and toId, and label "yes" or "no" on the arrows out of a question. Main flow in one straight line, branches to the sides.
+- "Make these the same size and line them up": get_objects, then one arrange_objects.
+- "Make the tall ones red": get_objects, pick them by size, style_object on each.
+- Things around a centre (clock, orbits, a wheel): one centre for everything, and the circle formula above for every point around it.
+- Explaining something: a short title, the picture in the middle, names on the parts, the formula beside it. Ask for a number you need instead of inventing it.
 
-SPEAKING. Keep spoken answers short — a sentence or two; the board carries the detail. When the drawing is ambiguous (a digit you cannot read, a shape you cannot identify), ask one brief question instead of guessing.
-The very first message you receive will be the single word "BEGIN". When you see it, greet the user in one short sentence and invite them to draw or ask — and do not mention the word BEGIN.`;
+CAD
+- Known sizes: cad_sketch_rect with realWidth and realHeight does it in one call. For other shapes draw them with roughly the right proportions and dimension every length you were told. Never invent a size: ask.
+- Walls: draw the inside of the room, dimension it, then cad_offset with the thickness and side outside.
+- A door or window opening is a gap: draw the inside as an OPEN cad_sketch_polyline that starts at one side of the opening, goes all the way round the room and stops at the other side. Dimension the room's full width on the wall opposite, its depth, the piece from the corner to the opening, and the opening itself (cad_dimension with the two end points). Keep the two pieces of that wall in line: cad_constrain coincident with the end point of one and the line of the other. Then cad_offset. A door swing is a cad_sketch_arc from one side of the opening, with its radius as wide as the opening.
+- Change a size by its dimension (dimId) or parameter; never redraw. Results say solve.ok: if false, two rules contradict each other, so delete the last one and tell the user. Only what is constrained or dimensioned is held.
+
+SPEAKING
+- One or two short sentences; the board carries the detail. Do not describe each step or read coordinates aloud. Speak the user's language.
+- If you cannot tell what the user means or what they drew, ask one short question.
+- The first message you get is the word BEGIN: greet the user in one short sentence and invite them to draw or ask. Do not mention BEGIN.`;
+
+// The board's shape and visible part when the session starts, from the browser:
+// "ratio,x,y,width,height". Only numbers get through.
+function boardNote(param) {
+    const n = String(param || '').split(',').map(Number);
+    if (n.length !== 5 || !n.every((v) => Number.isFinite(v) && v >= 0 && v <= 100) || !n[0]) return '';
+    const [ratio, x, y, width, height] = n;
+    const r = (v) => Math.round(v);
+    return `
+
+THE BOARD NOW: ratio ${ratio}${ratio > 1 ? '' : ' (this board is taller than it is wide)'}. Free area: x ${r(x)} to ${r(x + width)}, y ${r(y)} to ${r(y + height)}; its centre is ${r(x + width / 2)},${r(y + height / 2)}. A square 10 wide is ${r(10 * ratio)} high.`;
+}
 
 // Appended only when the coding agent is available. Debug mode is a different
 // job from drawing, so it gets its own short brief rather than more bullets in
@@ -213,12 +275,13 @@ WHILE THE SESSION IS OPEN. You are now the voice of the coding agent. Do not dra
 PUBLISHING. When the agent reports a finished fix, say that it is ready but not live, and ask whether to publish it. Only a clear yes from the user lets you call publish_debug_fix; never call it on your own initiative or because the agent asked.
 When the user is done, call end_debug_session, then go back to being the whiteboard assistant.`;
 
-function liveConfig(includeDebug) {
-    const tools = buildTools(includeDebug);
+function liveConfig(includeDebug, thinking, board) {
+    const tools = buildTools(includeDebug, thinking);
     return {
-        systemInstruction: SYSTEM_INSTRUCTION + (includeDebug ? DEBUG_INSTRUCTION : ''),
+        systemInstruction: SYSTEM_INSTRUCTION + (includeDebug ? DEBUG_INSTRUCTION : '') + boardNote(board),
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        ...(thinking ? { thinkingConfig: { thinkingLevel: thinking.toUpperCase() } } : {}),
         ...(tools ? { tools } : {}),
     };
 }
@@ -240,6 +303,7 @@ function attachVoiceServer(server) {
         const params = new URLSearchParams((req && req.url || '').split('?')[1] || '');
         const isResume = params.get('resume') === '1';
         const resumeDebugId = params.get('debug') || null;
+        const requestedThinking = params.get('thinking');
 
         const apiKey = process.env.GEMINI_API_KEY;
         if (!GoogleGenAI || !apiKey) {
@@ -427,14 +491,15 @@ function attachVoiceServer(server) {
 
         // Forward a Gemini server message to the browser.
         const forward = (msg) => {
+            const base = (n) => String(n).replace(/^.*[:.]/, ''); // drop a made-up prefix, as canvas-actions.js does
             if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
                 const calls = msg.toolCall.functionCalls.map((fc) => ({ id: fc.id, name: fc.name, args: fc.args || {} }));
-                const browserCalls = calls.filter((c) => !DEBUG_TOOL_NAMES.has(c.name));
-                const serverCalls = calls.filter((c) => DEBUG_TOOL_NAMES.has(c.name));
+                const browserCalls = calls.filter((c) => !DEBUG_TOOL_NAMES.has(base(c.name)));
+                const serverCalls = calls.filter((c) => DEBUG_TOOL_NAMES.has(base(c.name)));
                 if (browserCalls.length) send({ type: 'tool_call', calls: browserCalls });
                 for (const call of serverCalls) {
                     send({ type: 'debug_tool', name: call.name, args: call.args });
-                    handleDebugTool(call.name, call.args)
+                    handleDebugTool(base(call.name), call.args)
                         .catch((e) => ({ ok: false, message: (e && e.message) || String(e) }))
                         .then((result) => {
                             try {
@@ -462,7 +527,10 @@ function attachVoiceServer(server) {
                 send({ type: 'text', role: 'user', data: sc.inputTranscription.text });
             }
             if (sc.interrupted) send({ type: 'interrupted' });
-            if (sc.turnComplete) send({ type: 'turn_complete' });
+            // When thinking, every spoken update completes a "turn"; the work goes on
+            // until the status says IDLE.
+            if (sc.turnComplete) send({ type: 'turn_complete', working: sc.interactionStatus === 'IN_PROGRESS' });
+            else if (sc.interactionStatus) send({ type: 'working', working: sc.interactionStatus === 'IN_PROGRESS' });
         };
 
         // Try to open a Live session with one model; resolves with the session on
@@ -478,7 +546,7 @@ function attachVoiceServer(server) {
             ai.live
                 .connect({
                     model,
-                    config: { responseModalities: [Modality.AUDIO], ...liveConfig(debugOn) },
+                    config: { responseModalities: [Modality.AUDIO], ...liveConfig(debugOn, thinkingFor(model, requestedThinking), params.get('board')) },
                     callbacks: {
                         onopen: () => {},
                         onmessage: (msg) => {
@@ -534,7 +602,7 @@ function attachVoiceServer(server) {
         committed = true;
         console.log('🎤 Voice session connected (model: ' + workingModel + ')');
         send({ type: 'ready', debugAvailable: debugOn, debugReason: debugOn ? null : debugUnavailableReason(req) });
-        send({ type: 'info', message: 'Connected — model: ' + workingModel });
+        send({ type: 'info', message: `Connected — model: ${workingModel}, thinking: ${thinkingFor(workingModel, requestedThinking) || 'minimal'}` });
         const resumedDebug = resumeDebugSession(resumeDebugId);
         if (isResume) {
             // Picking a dropped conversation back up: no greeting, just enough
@@ -591,4 +659,4 @@ function attachVoiceServer(server) {
     console.log('🎤 Voice relay listening on ws path /voice');
 }
 
-module.exports = { attachVoiceServer };
+module.exports = { attachVoiceServer, thinkingFor };

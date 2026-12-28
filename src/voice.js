@@ -7,6 +7,7 @@
 import { getCanvas } from './canvas.js';
 import { appendToOutput } from './output.js';
 import { executeAction } from './canvas-actions.js';
+import { boardView, coveredAreas } from './board-view.js';
 import { captureForBugReport, noteVoiceTool } from './debug-capture.js';
 import { setDebugSession, getDebugSessionId, onDebugAttachRequest } from './debug-panel.js';
 
@@ -85,6 +86,12 @@ const MAX_FRAME_WIDTH = 768;
 function setStatus(text) {
   const el = document.getElementById('status');
   if (el) el.textContent = text;
+}
+
+// With a thinking level set, the assistant keeps working between the things it
+// says; without this the silence looks like it is waiting for you.
+function setWorking(working) {
+  setStatus(working ? '💭 Voice: thinking…' : '🎤 Voice: listening — speak now');
 }
 
 // ---- audio helpers ----------------------------------------------------------
@@ -175,6 +182,20 @@ export function captureFrameBase64() {
   ctx.fillStyle = 'white';
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(srcEl, 0, 0, w, h);
+
+  // The panels that float over the board, so the model can see where a drawing
+  // would be hidden from the user.
+  ctx.save();
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'center';
+  for (const p of coveredAreas()) {
+    const [x, y, pw, ph] = [p.x * w, p.y * h, p.width * w, p.height * h].map((v) => v / 100);
+    ctx.fillStyle = 'rgba(120,120,120,0.35)';
+    ctx.fillRect(x, y, pw, ph);
+    ctx.fillStyle = '#444';
+    ctx.fillText(p.name, x + pw / 2, y + ph / 2, pw);
+  }
+  ctx.restore();
 
   // Faint 0-100 coordinate grid so the model can READ positions/proportions off
   // the image instead of guessing. Drawn only on the streamed frame, never on
@@ -269,6 +290,10 @@ function openSocket() {
   // are decided from these parameters, which arrive before the socket is live.
   const params = new URLSearchParams();
   if (reconnectAttempts > 0) params.set('resume', '1');
+  const thinking = document.getElementById('voice-thinking-select');
+  if (thinking) params.set('thinking', thinking.value);
+  const { widthToHeight, free } = boardView();
+  params.set('board', [widthToHeight, free.x, free.y, free.width, free.height].join(','));
   const debugId = getDebugSessionId();
   if (debugId) params.set('debug', debugId);
   const query = params.toString();
@@ -356,6 +381,10 @@ function openSocket() {
         break;
       case 'turn_complete':
         resetTranscript();
+        setWorking(msg.working);
+        break;
+      case 'working':
+        setWorking(msg.working);
         break;
       case 'info':
         appendToOutput(`<i>${msg.message}</i>`);
@@ -457,6 +486,13 @@ export function initVoice() {
   onDebugAttachRequest((sessionId) => {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'debug_attach', sessionId }));
   });
+
+  const thinking = document.getElementById('voice-thinking-select');
+  if (thinking) {
+    thinking.addEventListener('change', () => {
+      if (active) appendToOutput('<i>Voice thinking applies the next time you start voice.</i>');
+    });
+  }
 
   const btn = document.getElementById('voice-btn');
   if (!btn) return;

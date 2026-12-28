@@ -12,11 +12,15 @@ import { Point, util } from 'fabric';
 // moves/scales/rotations.
 export function toTargetLocal(target, scenePoint) {
   const p = new Point(scenePoint.x, scenePoint.y).transform(util.invertTransform(target.calcTransformMatrix()));
-  return { x: p.x, y: p.y };
+  // The size goes along because a resize may change width/height instead of the
+  // scale, and the spot has to stay on the edge. (Older boards lack it.)
+  return { x: p.x, y: p.y, w: target.width, h: target.height };
 }
 
 export function fromTargetLocal(target, localPoint) {
-  const p = new Point(localPoint.x, localPoint.y).transform(target.calcTransformMatrix());
+  const fx = localPoint.w ? target.width / localPoint.w : 1;
+  const fy = localPoint.h ? target.height / localPoint.h : 1;
+  const p = new Point(localPoint.x * fx, localPoint.y * fy).transform(target.calcTransformMatrix());
   return { x: p.x, y: p.y };
 }
 
@@ -29,7 +33,7 @@ function polyVertsScene(obj) {
 }
 
 // An object's outline as a list of [a, b] segments in scene coordinates.
-function shapeSegments(obj) {
+export function shapeSegments(obj) {
   switch (obj.type) {
     case 'polyline':
     case 'polygon': {

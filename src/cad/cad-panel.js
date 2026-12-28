@@ -15,7 +15,7 @@ let _open = false;
 const CONSTRAINT_LABELS = {
   horizontal: 'Horizontal', vertical: 'Vertical', parallel: 'Parallel',
   perpendicular: 'Perpendicular', equal: 'Equal', pointOnLine: 'Point on line',
-  fix: 'Fixed point', distance: 'Distance', radius: 'Radius', angle: 'Angle',
+  fix: 'Fixed point', distance: 'Distance', radius: 'Radius', angle: 'Angle', offset: 'Offset',
 };
 
 function el(tag, cls, text) {

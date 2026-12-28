@@ -23,6 +23,10 @@
 //   { type: 'distance',      p1, p2, expr }    (dimension; expr may use params)
 //   { type: 'radius',        circle, expr }    (dimension)
 //   { type: 'angle',         a, b, expr }      (dimension, degrees between lines)
+//   { type: 'offset',        pairs, expr }     (dimension: a wall's thickness. Each
+//                                               pair { point, line, side } keeps the
+//                                               point that far from the line; side is
+//                                               1 or -1. Made by offsetChain.)
 
 // Units: coordinates, radii and lengths are millimetres once the sketch has a
 // scale (`mmPerPx`, millimetres per board pixel). Freehand geometry has no real
@@ -33,7 +37,7 @@
 import { evaluateExpression, isLiteral } from './expr.js';
 import { countFreedoms } from './solver.js';
 
-export const DIMENSION_TYPES = ['distance', 'radius', 'angle'];
+export const DIMENSION_TYPES = ['distance', 'radius', 'angle', 'offset'];
 
 // --- offset geometry helpers (module-private; used by Sketch#offsetChain) ---
 
@@ -202,6 +206,7 @@ export class Sketch {
     this.entities = this.entities.filter((e) => e.id !== id);
     if (!this.entities.length) this.mmPerPx = null; // nothing left that has a size
     this.constraints = this.constraints.filter((c) => !this._refsEntity(c, ent));
+    this._dropOffsetPairs((q) => q.line !== id);
     const used = new Set();
     this.entities.forEach((e) => this._entityPointIds(e).forEach((pid) => used.add(pid)));
     const dropped = this.points.filter((p) => !used.has(p.id)).map((p) => p.id);
@@ -210,7 +215,15 @@ export class Sketch {
       this.constraints = this.constraints.filter(
         (c) => !dropped.includes(c.point) && !dropped.includes(c.p1) && !dropped.includes(c.p2)
       );
+      this._dropOffsetPairs((q) => !dropped.includes(q.point));
     }
+  }
+
+  // Keep only the offset pairs that pass; an offset with none left goes too.
+  // (Undo snapshots share the pair objects, so they are replaced, never edited.)
+  _dropOffsetPairs(keep) {
+    this.constraints.forEach((c) => { if (c.pairs) c.pairs = c.pairs.filter(keep); });
+    this.constraints = this.constraints.filter((c) => !c.pairs || c.pairs.length);
   }
 
   _entityPointIds(e) {
@@ -241,12 +254,14 @@ export class Sketch {
       if (c.point === dropId) c.point = keepId;
       if (c.p1 === dropId) c.p1 = keepId;
       if (c.p2 === dropId) c.p2 = keepId;
+      if (c.pairs) c.pairs = c.pairs.map((q) => (q.point === dropId ? { ...q, point: keepId } : q));
     });
     this.constraints = this.constraints.filter(
       (c) => !(c.type === 'distance' && c.p1 === c.p2)
     );
     // Sweep entities whose ids vanished (a collapsed line) out of constraints.
     const ids = new Set(this.entities.map((e) => e.id));
+    this._dropOffsetPairs((q) => ids.has(q.line));
     this.constraints = this.constraints.filter((c) => {
       for (const key of ['line', 'a', 'b', 'circle']) {
         if (c[key] !== undefined && !ids.has(c[key])) return false;
@@ -261,12 +276,12 @@ export class Sketch {
   // tool: draw a wall/panel centreline once, offset it for the other face.
   // Corners are mitred by intersecting the neighbouring offset (infinite)
   // lines, matching the true offset-polygon shape. An open chain also gets a
-  // cap line closing each end, whose length is exactly the offset distance —
-  // a ready-made thickness dimension target. Each new segment gets a
-  // 'parallel' constraint against its source so the copy tracks later edits.
-  // Returns { lines, points, caps, closed } (new model objects), or null if
-  // `lineIds` isn't a single simple chain of existing lines.
-  offsetChain(lineIds, distance) {
+  // cap line squarely closing each end. One 'offset' dimension (`expr`, the
+  // distance as a number or a parameter expression) plus 'parallel' constraints
+  // hold the whole copy at that distance through later edits.
+  // Returns { lines, points, caps, offset, closed } (new model objects), or null
+  // if `lineIds` isn't a single simple chain of existing lines.
+  offsetChain(lineIds, distance, expr = String(Math.abs(distance))) {
     const srcLines = lineIds.map((id) => this.entity(id));
     if (!srcLines.length || srcLines.some((l) => !l || l.type !== 'line')) return null;
     const order = orderChain(srcLines);
@@ -303,24 +318,43 @@ export class Sketch {
     });
 
     const { points: newPoints, lines: newLines } = this.addChain(offsetPts, closed, 0);
-    lineOrder.forEach((srcId, i) => {
+    const pairs = lineOrder.map((srcId, i) => {
       this.addConstraint({ type: 'parallel', a: srcId, b: newLines[i].id });
+      // The new face lies to the right of travel for a positive distance; the
+      // source line may itself run against the direction of travel.
+      const along = this.entity(srcId).p1 === pointOrder[i] ? -1 : 1;
+      return { point: newPoints[i].id, line: srcId, side: along * Math.sign(distance) };
     });
+    const offset = this.addConstraint({ type: 'offset', pairs, expr });
 
     const caps = [];
     if (!closed) {
       const capEnds = [
-        [pointOrder[0], newPoints[0].id],
-        [pointOrder[pointOrder.length - 1], newPoints[newPoints.length - 1].id],
+        [pointOrder[0], newPoints[0].id, lineOrder[0]],
+        [pointOrder[pointOrder.length - 1], newPoints[newPoints.length - 1].id, lineOrder[lineOrder.length - 1]],
       ];
-      capEnds.forEach(([a, b]) => {
-        if (a === b) return;
-        caps.push(this.addLine(a, b));
-        this.addConstraint({ type: 'distance', p1: a, p2: b, expr: String(Math.abs(distance)) });
+      capEnds.forEach(([a, b, along]) => {
+        const cap = this.addLine(a, b);
+        caps.push(cap);
+        this.addConstraint({ type: 'perpendicular', a: along, b: cap.id });
       });
     }
 
-    return { lines: newLines, points: newPoints, caps, closed };
+    return { lines: newLines, points: newPoints, caps, offset, closed };
+  }
+
+  // The sign offsetChain's distance needs to put the copy on the outer side of
+  // the chain (an open one is judged as if its ends were joined, so a room with a
+  // door opening has an outside). 0 when it encloses nothing or isn't one chain.
+  outerSide(lineIds) {
+    const lines = lineIds.map((id) => this.entity(id));
+    if (!lines.length || lines.some((l) => !l || l.type !== 'line')) return 0;
+    const order = orderChain(lines);
+    if (!order) return 0;
+    const v = order.pointOrder.map((id) => this.point(id));
+    let area = 0;
+    v.forEach((p, i) => { const q = v[(i + 1) % v.length]; area += p.x * q.y - q.x * p.y; });
+    return -Math.sign(area);
   }
 
   // --- scale ---
@@ -337,7 +371,7 @@ export class Sketch {
       if (c.type === 'fix') {
         c.x *= mmPerPx;
         c.y *= mmPerPx;
-      } else if (c.type === 'distance' || c.type === 'radius') {
+      } else if (c.type !== 'angle' && c.expr !== undefined) {
         c.expr = isLiteral(c.expr)
           ? String(Number((evaluateExpression(c.expr) * mmPerPx).toFixed(3)))
           : `(${c.expr}) * ${factor}`; // keeps the link to its parameters
@@ -345,6 +379,14 @@ export class Sketch {
     });
     this.mmPerPx = mmPerPx;
     return true;
+  }
+
+  // Show the sketch at another scale and place: nothing's real size changes, only
+  // how many pixels a millimetre takes and where the drawing sits.
+  setView(mmPerPx, dx, dy) {
+    this.mmPerPx = mmPerPx;
+    this.points.forEach((p) => { p.x += dx; p.y += dy; });
+    this.constraints.forEach((c) => { if (c.type === 'fix') { c.x += dx; c.y += dy; } });
   }
 
   // --- parameters ---

@@ -183,6 +183,18 @@ function dimLabelPosition(c) {
     const gap = 16 + Math.abs(nx) * 12;
     return { x: (a.x + b.x) / 2 + nx * gap, y: (a.y + b.y) / 2 + ny * gap };
   }
+  if (c.type === 'offset') {
+    // Between the two faces, beside the middle of the longest line it holds.
+    const spans = c.pairs.map((q) => _sketch.entity(q.line)).filter(Boolean)
+      .sort((a, b) => _sketch.lineLength(b) - _sketch.lineLength(a));
+    if (!spans.length) return null;
+    const pair = c.pairs.find((q) => q.line === spans[0].id);
+    const a = scenePoint(spans[0].p1);
+    const b = scenePoint(spans[0].p2);
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const out = (pair.side * 30) / len;
+    return { x: a.x + (b.x - a.x) * 0.25 + (b.y - a.y) * out, y: a.y + (b.y - a.y) * 0.25 - (b.x - a.x) * out };
+  }
   if (c.type === 'radius') {
     const circ = _sketch.entity(c.circle);
     const ctr = circ && scenePoint(circ.c);
@@ -797,7 +809,7 @@ function dimensionDraft(sel) {
 
 const DIM_HINT = 'Select a line (length), two points (distance), a circle (radius), or two lines (angle).';
 
-const isLength = (c) => c.type === 'distance' || c.type === 'radius';
+const isLength = (c) => c.type === 'distance' || c.type === 'radius' || c.type === 'offset';
 
 // The size a length dimension currently has in the drawing, in sketch units.
 function measuredLength(c) {
@@ -961,7 +973,9 @@ export function cadApiSketchCircle(cx, cy, r) {
 export function cadApiSketchArc(cx, cy, r, startAngleDeg, endAngleDeg) {
   const before = _sketch.toJSON();
   const startAngle = (Number(startAngleDeg) * Math.PI) / 180;
-  const endAngle = (Number(endAngleDeg) * Math.PI) / 180;
+  // Always clockwise from start to end: 270 → 0 is a quarter turn, not three.
+  let endAngle = (Number(endAngleDeg) * Math.PI) / 180;
+  while (endAngle <= startAngle) endAngle += 2 * Math.PI;
   const e = addArcToSketch(Number(cx), Number(cy), Math.max(1, Number(r)), startAngle, endAngle);
   commit(before);
   return { ok: true, id: e.id, centerPointId: e.c };
@@ -1004,20 +1018,29 @@ export function cadApiDimension({ entityIds, pointIds, expr, dimId }) {
 }
 
 // Parallel-copy an existing line chain at a perpendicular distance — the CAD
-// "offset" tool (wall/panel faces, parallel edges), `distance` in mm. `entityIds` must be one
-// connected, non-branching run of existing lines; `distance` is signed
-// (negative flips the side). An open chain also gets end-cap lines dimensioned
-// to the offset amount, so a wall's thickness is a driving dimension from the
-// start rather than something added by hand afterward.
-export function cadApiOffset(entityIds, distance) {
+// "offset" tool (wall/panel faces, parallel edges). `entityIds` must be one
+// connected, non-branching run of existing lines. `distance` is mm, a length with
+// a unit, or a parameter expression; `side` is 'outside' or 'inside' of what the
+// chain goes around. Without a side, a negative number flips it. The distance
+// becomes one driving dimension that holds the whole copy in place.
+export function cadApiOffset(entityIds, distance, side) {
   const ids = (Array.isArray(entityIds) ? entityIds : [entityIds]).map(String);
-  const d = Number(distance);
-  if (!Number.isFinite(d) || d === 0) return { error: 'distance must be a non-zero number' };
+  const text = String(distance == null ? '' : distance).trim();
+  let d;
+  try { d = _sketch.evalDim(text); } catch (e) { return { error: `Bad distance: ${e.message}` }; }
+  if (!Number.isFinite(d) || d === 0) return { error: 'distance must be a non-zero length' };
   if (!_sketch.mmPerPx) return { error: 'The sketch has no scale yet, so a distance in mm means nothing. Dimension one known length first (cad_dimension).' };
   const missing = ids.filter((id) => !_sketch.entity(id));
   if (missing.length) return { error: `Unknown id(s): ${missing.join(', ')} — call cad_get_sketch for current ids.` };
+  if (side === 'outside' || side === 'inside') {
+    const outer = _sketch.outerSide(ids);
+    if (!outer) return { error: 'These lines do not go around anything, so there is no outside. Leave out side and use a negative distance to flip it.' };
+    d = Math.abs(d) * outer * (side === 'outside' ? 1 : -1);
+  }
   const before = _sketch.toJSON();
-  const result = _sketch.offsetChain(ids, d);
+  // The dimension holds a size; which side it is on is already settled.
+  const size = text.replace(/^-/, '');
+  const result = _sketch.offsetChain(ids, d, _sketch.evalDim(size) > 0 ? size : String(Math.abs(d)));
   if (!result) {
     return { error: 'entityIds must form one connected, non-branching run of lines (no T-junctions or gaps).' };
   }
@@ -1027,6 +1050,7 @@ export function cadApiOffset(entityIds, distance) {
     lineIds: result.lines.map((l) => l.id),
     pointIds: result.points.map((p) => p.id),
     capLineIds: result.caps.map((l) => l.id),
+    dimId: result.offset.id,
   };
 }
 
@@ -1047,6 +1071,34 @@ export function cadApiSetParam(name, expr, remove) {
   }
   commit(before);
   return { ok: true, params: _sketch.params.map((p) => ({ ...p })) };
+}
+
+// A length in mm from '3.5 m', '3500' or a parameter expression; NaN if it isn't one.
+export function cadApiLength(text) {
+  try { return _sketch.evalDim(String(text)); } catch (e) { return NaN; }
+}
+
+// Centre the sketch on scene point `c`, as large as fits in `size` (scene units).
+export function cadApiFit(c, size) {
+  if (!_sketch.mmPerPx || !_sketch.points.length) return false;
+  const box = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
+  const grow = (x, y, r = 0) => {
+    box.x1 = Math.min(box.x1, x - r); box.x2 = Math.max(box.x2, x + r);
+    box.y1 = Math.min(box.y1, y - r); box.y2 = Math.max(box.y2, y + r);
+  };
+  _sketch.points.forEach((p) => grow(p.x, p.y));
+  _sketch.circles().forEach((e) => { const p = _sketch.point(e.c); grow(p.x, p.y, e.r); });
+  const [w, h] = [box.x2 - box.x1, box.y2 - box.y1];
+  if (!(w > 0) && !(h > 0)) return false;
+  const before = _sketch.toJSON();
+  const mmPerPx = Math.max(w / size.w, h / size.h);
+  _sketch.setView(mmPerPx, c.x * mmPerPx - (box.x1 + w / 2), c.y * mmPerPx - (box.y1 + h / 2));
+  commit(before);
+  return true;
+}
+
+export function cadApiScale() {
+  return _sketch.mmPerPx;
 }
 
 // Delete entities and/or constraints (dimensions included) by id.

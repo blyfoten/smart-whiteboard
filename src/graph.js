@@ -112,7 +112,9 @@ export function redrawLastGraph() {
 // (expression, variable, x/y limits, font scale) so the graph can be re-plotted
 // later. With targetObj, re-plot ONLY that graph in place (keeping its position
 // & size); without it, add a NEW independent graph below existing content.
-export function renderGraph(dataPoints, dependentVariable, meta = {}, targetObj = null) {
+// `opts.center` (scene coords) places a new one; `opts.onAdded(image)` runs once it
+// is on the board.
+export function renderGraph(dataPoints, dependentVariable, meta = {}, targetObj = null, opts = {}) {
   const canvas = getCanvas();
   if (!canvas) {
     console.error('Fabric canvas not found');
@@ -230,6 +232,14 @@ export function renderGraph(dataPoints, dependentVariable, meta = {}, targetObj 
           _plot: { ...meta, width: W, height: H }, // remembered params (incl. size)
         });
 
+        if (replacing) {
+          // Still the same graph to the assistant and to anything attached to it.
+          fabricImg.id = targetObj.id;
+          fabricImg._aiId = targetObj._aiId;
+        } else if (opts.center) {
+          fabricImg.set({ left: opts.center.x - W / 2, top: opts.center.y - H / 2 });
+        }
+
         // Replace only the targeted graph (re-plot), or just add a new one — as
         // one undo step either way.
         const removed = replacing ? [targetObj] : [];
@@ -249,6 +259,7 @@ export function renderGraph(dataPoints, dependentVariable, meta = {}, targetObj 
           canvas.discardActiveObject();
         }
         canvas.requestRenderAll();
+        if (opts.onAdded) opts.onAdded(fabricImg);
       };
       imgEl.src = dataURL;
     });

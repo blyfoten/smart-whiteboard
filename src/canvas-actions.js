@@ -9,17 +9,20 @@
 // (A spatial x,y fallback is kept for when no id is available.)
 
 import { getCanvas, clearCanvas } from './canvas.js';
-import { Line, Rect, Ellipse, IText, Path, Point } from 'fabric';
+import { Rect, Ellipse, IText, Path, Point } from 'fabric';
 import { renderGraph } from './graph.js';
 import { extractEquation, solveToBoard } from './api.js';
 import { getCurrentModel } from './ui.js';
-import { buildPoly } from './shapes.js';
+import { buildPoly, withArrowhead } from './shapes.js';
 import { snapPointToShapes, toTargetLocal } from './edge-snap.js';
-import { suspend as historySuspend } from './history.js';
+import { suspend as historySuspend, change, pushComposite } from './history.js';
+import { boardView, visibilityProblem } from './board-view.js';
+import { buildConnector, lineEnds, persistentId, aimHead, placeLineLabel } from './connectors.js';
 import { appendToOutput } from './output.js';
 import {
   cadApiSketchChain, cadApiSketchCircle, cadApiSketchArc, cadApiConstrain, cadApiDimension,
   cadApiSetParam, cadApiDelete, cadApiSummary, cadApiOffset,
+  cadApiLength, cadApiScale, cadApiFit,
 } from './cad/cad-mode.js';
 
 const STROKE = 'black';
@@ -75,7 +78,13 @@ function styleOf(args) {
 // the same machinery the freehand smart-shape path uses. `scenePts` are the
 // vertices in scene coords (== poly.points before its bounding box is recomputed).
 function anchorPolyVertices(canvas, poly, scenePts) {
-  const targets = canvas.getObjects().filter((o) => o._isShape && !o._isGhost && o !== poly);
+  // A line that stays inside a shape is a detail of it (a clock's hand), not a
+  // connection to its edge.
+  const holds = (o) => {
+    const r = o.getBoundingRect();
+    return scenePts.every((p) => p.x > r.left && p.x < r.left + r.width && p.y > r.top && p.y < r.top + r.height);
+  };
+  const targets = canvas.getObjects().filter((o) => o._isShape && !o._isGhost && o !== poly && isContainer(o) && !holds(o));
   if (!targets.length) return;
   const maxDist = ANCHOR_PX / (canvas.getZoom() || 1);
   const anchors = {};
@@ -89,6 +98,7 @@ function anchorPolyVertices(canvas, poly, scenePts) {
     }
   });
   if (changed) {
+    if (poly._arrowEnd) aimHead(poly);
     poly._edgeAnchors = anchors;
     poly.setBoundingBox(true);
     poly.setCoords();
@@ -97,15 +107,26 @@ function anchorPolyVertices(canvas, poly, scenePts) {
 
 const round1 = (v) => Math.round(v * 10) / 10;
 
+// A shape's size in scene units. With only one of width/height the shape is a true
+// square or circle: percent means different lengths across and down the board.
+function sizeOf(canvas, args) {
+  const sz = pctLen(canvas, args.width, args.height);
+  if (args.width == null && args.height == null) return pctLen(canvas, 10, 10);
+  if (args.height == null) sz.h = sz.w;
+  if (args.width == null) sz.w = sz.h;
+  return sz;
+}
+
 // Resolve a rect/ellipse's top-left scene position: by CENTER when cx,cy are
 // given (the model usually thinks in centers — "on the cross", "around the
-// point"), else by top-left x,y. `sz` is the scene-unit size.
+// point"), else by top-left x,y, else in the middle of the free board area.
 function topLeftOf(canvas, args, sz) {
-  if (args.cx != null && args.cy != null) {
-    const c = pctToScene(canvas, args.cx, args.cy);
-    return { x: c.x - sz.w / 2, y: c.y - sz.h / 2 };
+  if (args.x != null && args.y != null && (args.cx == null || args.cy == null)) {
+    return pctToScene(canvas, args.x, args.y);
   }
-  return pctToScene(canvas, args.x, args.y);
+  const { free } = boardView();
+  const c = pctToScene(canvas, args.cx != null ? args.cx : free.cx, args.cy != null ? args.cy : free.cy);
+  return { x: c.x - sz.w / 2, y: c.y - sz.h / 2 };
 }
 
 // Least-squares fit delta ≈ b + m*(coord - c0), c0 = mean target coord. Gives a
@@ -317,7 +338,15 @@ function sceneToPct(canvas, sx, sy) {
 }
 
 function ensureId(o) {
-  if (!o._aiId) o._aiId = 'o' + (++_idCounter);
+  if (!o._aiId) {
+    // Ids are saved with the board, so after a reload the counter has to continue
+    // past the ones already there.
+    getCanvas().getObjects().forEach((other) => {
+      const n = /^o(\d+)$/.exec(other._aiId || '');
+      if (n) _idCounter = Math.max(_idCounter, Number(n[1]));
+    });
+    o._aiId = 'o' + (++_idCounter);
+  }
   return o._aiId;
 }
 
@@ -355,20 +384,128 @@ function resolveTarget(canvas, args) {
   return null;
 }
 
-function arrowPath(a, b) {
-  const ang = Math.atan2(b.y - a.y, b.x - a.x);
-  const len = Math.hypot(b.x - a.x, b.y - a.y);
-  const hl = Math.max(10, Math.min(30, len * 0.25));
-  const th = (28 * Math.PI) / 180;
-  const h1 = { x: b.x - hl * Math.cos(ang - th), y: b.y - hl * Math.sin(ang - th) };
-  const h2 = { x: b.x - hl * Math.cos(ang + th), y: b.y - hl * Math.sin(ang + th) };
-  return `M ${a.x} ${a.y} L ${b.x} ${b.y} L ${h1.x} ${h1.y} M ${b.x} ${b.y} L ${h2.x} ${h2.y}`;
+// ---- labels -------------------------------------------------------------------
+
+const isText = (o) => o.type === 'i-text' || o.type === 'text';
+const isContainer = (o) => ['rect', 'ellipse', 'circle', 'polygon'].includes(o.type) && !o._isCalib && !o._cad;
+const LABEL_SIZE = 6; // percent of the board height
+
+// The words of `text` over n lines, as even in length as they go.
+function wrapWords(text, n) {
+  const words = text.split(/\s+/);
+  if (n < 2 || words.length < n) return null;
+  let best = null;
+  const place = (from, left, lines) => {
+    if (left === 1) {
+      const all = [...lines, words.slice(from).join(' ')];
+      const longest = Math.max(...all.map((l) => l.length));
+      if (!best || longest < best.longest) best = { longest, text: all.join('\n') };
+      return;
+    }
+    for (let i = from + 1; i <= words.length - left + 1; i++) place(i, left - 1, [...lines, words.slice(from, i).join(' ')]);
+  };
+  place(0, n, []);
+  return best.text;
+}
+
+// Centre `text` in `box`, no larger than `size` px, shrunk or wrapped to stay
+// inside. Labels asked for at one size therefore look the same in every box.
+function fitTextIn(text, box, size) {
+  const r = box.getBoundingRect();
+  // The largest centred rectangle that fits inside the outline.
+  const inner = { rect: 0.88, ellipse: 0.7, circle: 0.7 }[box.type]
+    || (box.type === 'polygon' && box.points.length === 4 ? 0.52 : 0.6);
+  const words = text.text.includes('\n') ? null : text.text;
+  let best = null;
+  for (const lines of [1, 2, 3]) {
+    const content = lines === 1 ? text.text : words && wrapWords(words, lines);
+    if (!content) continue;
+    text.set({ text: content, fontSize: size, textAlign: 'center' });
+    text.initDimensions();
+    const fit = Math.min(1, (r.width * inner) / (text.width || 1), (r.height * inner) / (text.height || 1));
+    if (!best || fit > best.fit * 1.15) best = { fit, content }; // another line has to be worth it
+  }
+  text.set({ text: best.content, fontSize: Math.max(10, size * best.fit) });
+  text.initDimensions();
+  const c = box.getCenterPoint();
+  text.set({ left: c.x - text.width / 2, top: c.y - text.height / 2 });
+  text.setCoords();
+}
+
+// The shape a text sits in: the smallest one around it.
+function containerOf(canvas, text) {
+  const t = text.getBoundingRect();
+  const c = text.getCenterPoint();
+  const area = (r) => r.width * r.height;
+  let best = null;
+  canvas.getObjects().filter(isContainer).forEach((o) => {
+    const r = o.getBoundingRect();
+    const inside = c.x > r.left && c.x < r.left + r.width && c.y > r.top && c.y < r.top + r.height;
+    if (inside && t.width < r.width * 1.1 && t.height < r.height * 1.1 && (!best || area(r) < area(best.r))) best = { o, r };
+  });
+  return best && best.o;
+}
+
+const labelsOf = (canvas, box) =>
+  (isContainer(box) ? canvas.getObjects().filter((o) => isText(o) && containerOf(canvas, o) === box) : []);
+
+const shift = (o, dx, dy) => { o.set({ left: o.left + dx, top: o.top + dy }); o.setCoords(); };
+
+// Give a shape a new centre and/or size (scene units), taking its labels along.
+function reshape(box, labels, { cx, cy, w, h }) {
+  const was = box.getCenterPoint();
+  if (w != null || h != null) {
+    const size = { w: w != null ? w : box.width * box.scaleX, h: h != null ? h : box.height * box.scaleY };
+    if (box.type === 'rect') box.set({ width: size.w, height: size.h, scaleX: 1, scaleY: 1 });
+    else if (box.type === 'ellipse') box.set({ rx: size.w / 2, ry: size.h / 2, width: size.w, height: size.h, scaleX: 1, scaleY: 1 });
+    else box.set({ scaleX: size.w / (box.width || 1), scaleY: size.h / (box.height || 1) });
+  }
+  const to = new Point(cx != null ? cx : was.x, cy != null ? cy : was.y);
+  box.setPositionByOrigin(to, 'center', 'center');
+  box.setCoords();
+  labels.forEach((t) => shift(t, to.x - was.x, to.y - was.y));
+  if (labels.length === 1 && (w != null || h != null)) fitTextIn(labels[0], box, labels[0].fontSize);
+}
+
+// "rgba(…)" / name of a paint, or undefined when there is none.
+const paint = (v) => (v && v !== 'transparent' && typeof v === 'string' ? v : undefined);
+
+// What get_objects says about one object.
+function describe(canvas, o) {
+  const out = { id: ensureId(o), type: o._connect || o._arrowEnd ? 'arrow' : isText(o) ? 'text' : o._isGraph ? 'graph' : o.type, ...bboxPct(canvas, o) };
+  if (o._connect && !o._arrowEnd) out.type = 'line';
+  if (o.type === 'path' && !o._isShape) out.type = 'handwriting';
+  if (isText(o)) {
+    out.text = String(o.text).slice(0, 80);
+    out.color = paint(o.fill);
+    const box = containerOf(canvas, o);
+    if (box) out.insideId = ensureId(box);
+    return out;
+  }
+  out.color = paint(o.stroke);
+  out.fill = paint(o.fill);
+  const ends = lineEnds(o);
+  if (ends) {
+    const [a, b] = ends.map((p) => sceneToPct(canvas, p.x, p.y));
+    Object.assign(out, { x1: round1(a.x), y1: round1(a.y), x2: round1(b.x), y2: round1(b.y) });
+  }
+  if (o._connect) {
+    const by = (id) => canvas.getObjects().find((x) => x.id === id);
+    const [from, to] = [by(o._connect.from), by(o._connect.to)];
+    if (from) out.fromId = ensureId(from);
+    if (to) out.toId = ensureId(to);
+  } else if (ends && o._edgeAnchors) {
+    const at = (i) => { const a = o._edgeAnchors[i]; return a && canvas.getObjects().includes(a.target) ? ensureId(a.target) : undefined; };
+    out.fromId = at(0);
+    out.toId = at(o.points.length - (o._arrowEnd ? 4 : 1));
+  }
+  return out;
 }
 
 function applyColor(o, color) {
+  if (isText(o)) { o.set({ fill: color }); return; }
   o.set({ stroke: color });
-  if (o.type === 'i-text' || o.type === 'text') o.set({ fill: color });
-  else if (o.fill && o.fill !== 'transparent' && o.fill !== '') o.set({ fill: color });
+  if (o.fill && o.fill !== 'transparent' && o.fill !== '') o.set({ fill: color });
 }
 
 // executeAction(name, args) -> Promise<result>. Drawing tools return the new
@@ -377,43 +514,97 @@ export async function executeAction(name, args = {}) {
   const canvas = getCanvas();
   if (!canvas) return { error: 'canvas not available' };
 
+  // The model now and then puts a made-up prefix on a name ("draw_tool:draw_rect").
+  name = String(name).replace(/^.*[:.]/, '');
+
   const DRAW_TOOLS = ['draw_line', 'draw_rect', 'draw_ellipse', 'draw_arrow', 'draw_polyline', 'draw_polygon', 'write_text'];
   const fromVideo = args && args.fromVideo === true;
   if (fromVideo && DRAW_TOOLS.includes(name)) args = correctedArgs(args);
 
-  const place = (obj) => {
+  // Everything one call draws is one undo step.
+  const place = (objs, extra = {}) => {
+    const [obj] = objs;
     if (fromVideo) obj._fromVideo = true; // lets calibrate_check compose models truthfully
-    canvas.add(obj);
+    historySuspend(() => objs.forEach((o) => canvas.add(o)));
+    pushComposite((c) => objs.forEach((o) => c.remove(o)));
+    // Calls arrive in any order, so a filled wall may come after its windows: it
+    // goes behind whatever is already inside it.
+    if (isContainer(obj) && paint(obj.fill)) {
+      const r = obj.getBoundingRect();
+      const covered = canvas.getObjects().findIndex((o) => {
+        const q = o.getBoundingRect();
+        return !objs.includes(o) && q.width * q.height < r.width * r.height * 0.95 &&
+          q.left > r.left - 3 && q.top > r.top - 3 && q.left + q.width < r.left + r.width + 3 && q.top + q.height < r.top + r.height + 3;
+      });
+      if (covered >= 0) canvas.moveObjectTo(obj, covered);
+    }
     canvas.requestRenderAll();
-    return { ok: true, id: ensureId(obj), bbox: bboxPct(canvas, obj) };
+    const bbox = bboxPct(canvas, obj);
+    const problem = visibilityProblem(bbox);
+    return { ok: true, id: ensureId(obj), bbox, ...(problem ? { warning: `This is ${problem}. Move it into the free area.` } : {}), ...extra };
+  };
+  const newText = (value, color, size) => new IText(String(value), {
+    left: 0, top: 0, fill: color, fontFamily: 'Caveat, cursive',
+    fontSize: Math.max(10, pctLen(canvas, 0, num(size, LABEL_SIZE)).h),
+  });
+  // A shape, with its label inside when one was asked for.
+  const placeBox = (shape) => {
+    if (args.label == null || args.label === '') return place([shape]);
+    const text = newText(args.label, args.labelColor ? String(args.labelColor) : STROKE, args.labelSize);
+    fitTextIn(text, shape, text.fontSize);
+    const res = place([shape, text]);
+    return { ...res, labelId: ensureId(text) };
+  };
+  // Move/resize results: where the shape is now.
+  const placed = (o, extra = {}) => {
+    const bbox = bboxPct(canvas, o);
+    const problem = visibilityProblem(bbox);
+    return { ok: true, id: ensureId(o), bbox, ...(problem ? { warning: `This is ${problem}.` } : {}), ...extra };
   };
 
   switch (name) {
-    case 'draw_line': {
-      const a = pctToScene(canvas, args.x1, args.y1);
-      const b = pctToScene(canvas, args.x2, args.y2);
-      const s = styleOf(args);
-      return place(new Line([a.x, a.y, b.x, b.y], { stroke: s.color, strokeWidth: s.strokeWidth, strokeDashArray: s.dash, _isShape: true }));
-    }
     case 'draw_rect': {
-      const sz = pctLen(canvas, num(args.width, 10), num(args.height, 10));
+      const sz = sizeOf(canvas, args);
       const p = topLeftOf(canvas, args, sz);
       const s = styleOf(args);
-      const res = place(new Rect({ left: p.x, top: p.y, width: sz.w, height: sz.h, rx: s.cornerRadius, ry: s.cornerRadius, fill: s.fill || 'transparent', stroke: s.color, strokeWidth: s.strokeWidth, strokeDashArray: s.dash, _isShape: true }));
-      return { ...res, hint: `to put a label INSIDE this shape call write_text with boxId="${res.id}" (auto-centered + auto-sized) — never with x,y` };
+      return placeBox(new Rect({ left: p.x, top: p.y, width: sz.w, height: sz.h, rx: s.cornerRadius, ry: s.cornerRadius, fill: s.fill || 'transparent', stroke: s.color, strokeWidth: s.strokeWidth, strokeDashArray: s.dash, _isShape: true }));
     }
     case 'draw_ellipse': {
-      const sz = pctLen(canvas, num(args.width, 10), num(args.height, 10));
+      const sz = sizeOf(canvas, args);
       const p = topLeftOf(canvas, args, sz);
       const s = styleOf(args);
-      const res = place(new Ellipse({ left: p.x, top: p.y, rx: sz.w / 2, ry: sz.h / 2, fill: s.fill || 'transparent', stroke: s.color, strokeWidth: s.strokeWidth, strokeDashArray: s.dash, _isShape: true }));
-      return { ...res, hint: `to put a label INSIDE this shape call write_text with boxId="${res.id}" (auto-centered + auto-sized) — never with x,y` };
+      return placeBox(new Ellipse({ left: p.x, top: p.y, rx: sz.w / 2, ry: sz.h / 2, fill: s.fill || 'transparent', stroke: s.color, strokeWidth: s.strokeWidth, strokeDashArray: s.dash, _isShape: true }));
     }
+    case 'draw_line':
     case 'draw_arrow': {
-      const a = pctToScene(canvas, args.x1, args.y1);
-      const b = pctToScene(canvas, args.x2, args.y2);
       const s = styleOf(args);
-      return place(new Path(arrowPath(a, b), { stroke: s.color, strokeWidth: s.strokeWidth, strokeDashArray: s.dash, fill: '', _isShape: true }));
+      const style = { color: s.color, strokeWidth: s.strokeWidth, dashArray: s.dash };
+      const arrow = name === 'draw_arrow';
+      let poly;
+      let ends;
+      if (args.fromId != null || args.toId != null) {
+        const from = findById(canvas, String(args.fromId));
+        const to = findById(canvas, String(args.toId));
+        if (!from || !to || from === to) {
+          return { ok: false, message: 'fromId and toId must both be ids of shapes on the board (draw the shapes first, then connect them)' };
+        }
+        ({ poly, ends } = buildConnector(from, to, style, arrow));
+      } else {
+        if ([args.x1, args.y1, args.x2, args.y2].some((v) => v == null)) {
+          return { ok: false, message: 'give fromId and toId, or x1, y1, x2 and y2' };
+        }
+        ends = [pctToScene(canvas, args.x1, args.y1), pctToScene(canvas, args.x2, args.y2)];
+        poly = buildPoly(arrow ? withArrowhead(ends) : ends, style, false);
+        poly.set({ _isShape: true });
+        poly._arrowEnd = arrow;
+        if (!fromVideo) anchorPolyVertices(canvas, poly, ends);
+      }
+      if (args.label == null || args.label === '') return place([poly]);
+      const text = newText(args.label, args.labelColor ? String(args.labelColor) : s.color, args.labelSize != null ? args.labelSize : 5);
+      placeLineLabel(text, ends[0], ends[1]);
+      if (poly._connect) poly._connect.labelId = persistentId(text);
+      const res = place([poly, text]);
+      return { ...res, labelId: ensureId(text) };
     }
     case 'draw_polyline':
     case 'draw_polygon': {
@@ -422,43 +613,31 @@ export async function executeAction(name, args = {}) {
       if (raw.length < 2) return { ok: false, message: 'need at least 2 points (each {x, y} in percent)' };
       const scenePts = raw.map((pt) => pctToScene(canvas, pt.x, pt.y));
       const s = styleOf(args);
-      const poly = buildPoly(scenePts, { color: s.color, strokeWidth: s.strokeWidth, fill: closed ? s.fill : '', dashArray: s.dash }, closed);
+      const arrow = !closed && args.arrow === true;
+      const poly = buildPoly(arrow ? withArrowhead(scenePts) : scenePts, { color: s.color, strokeWidth: s.strokeWidth, fill: closed ? s.fill : '', dashArray: s.dash }, closed);
       poly.set({ _isShape: true });
-      // Anchor vertices near an existing shape's edge (default on) so the line
-      // sticks to shapes when they move — pass anchor:false to opt out.
-      if (args.anchor !== false) anchorPolyVertices(canvas, poly, scenePts);
-      return place(poly);
+      poly._arrowEnd = arrow;
+      // An open line's vertices near an existing shape's edge stick to that shape
+      // (anchor:false opts out). A polygon is a shape of its own: a roof must not
+      // be bent to meet the wall it is drawn next to.
+      if (!closed && args.anchor !== false) anchorPolyVertices(canvas, poly, scenePts);
+      return closed ? placeBox(poly) : place([poly]);
     }
     case 'write_text': {
-      const color = args.color ? String(args.color) : STROKE;
-      const text = new IText(String(args.text || ''), {
-        left: 0, top: 0, fill: color,
-        fontSize: Math.max(10, pctLen(canvas, 0, num(args.size, 6)).h),
-        fontFamily: 'Caveat, cursive',
-      });
-
-      // boxId: auto-fit the text inside an existing shape — centered, sized to
-      // fill ~80% of the box height but never overflowing its width.
-      const box = args.boxId != null ? findById(canvas, String(args.boxId)) : null;
-      if (args.boxId != null && !box) return { ok: false, message: 'boxId shape not found' };
-      if (box) {
-        const r = box.getBoundingRect();
-        text.set({ fontSize: Math.max(10, r.height * 0.8) });
-        const fit = Math.min((r.width * 0.85) / (text.width || 1), (r.height * 0.8) / (text.height || 1));
-        if (fit < 1) text.set({ fontSize: Math.max(10, text.fontSize * fit) });
-        text.set({
-          left: r.left + (r.width - text.width) / 2,
-          top: r.top + (r.height - text.height) / 2,
-        });
-      } else if (args.cx != null && args.cy != null) {
-        // Center placement: we know the rendered size, the model doesn't.
-        const c = pctToScene(canvas, args.cx, args.cy);
-        text.set({ left: c.x - text.width / 2, top: c.y - text.height / 2 });
+      const text = newText(args.text || '', args.color ? String(args.color) : STROKE, args.size);
+      if (args.boxId != null) {
+        const box = findById(canvas, String(args.boxId));
+        if (!box) return { ok: false, message: 'boxId shape not found' };
+        fitTextIn(text, box, text.fontSize);
+      } else if (args.x != null && args.y != null && (args.cx == null || args.cy == null)) {
+        const p = pctToScene(canvas, args.x, args.y);
+        text.set({ left: p.x, top: p.y });
       } else {
-        const p = pctToScene(canvas, num(args.x, 10), num(args.y, 10));
+        // Center placement: we know the rendered size, the model doesn't.
+        const p = topLeftOf(canvas, args, { w: text.width, h: text.height });
         text.set({ left: p.x, top: p.y });
       }
-      return place(text);
+      return place([text]);
     }
     case 'plot_function': {
       const variable = String(args.variable || 'x');
@@ -473,107 +652,160 @@ export async function executeAction(name, args = {}) {
       });
       const data = await resp.json();
       if (data.success) {
-        renderGraph(data.data, 'y', {
-          expression: String(args.expression || ''), dependentVariable: 'y', variable,
-          xmin, xmax, ymin: null, ymax: null, fontScale: 1,
+        const { free } = boardView();
+        const size = pctLen(canvas, num(args.width, free.width * 0.45), num(args.height, free.height * 0.45));
+        const graph = await new Promise((resolve) => {
+          renderGraph(data.data, 'y', {
+            expression: String(args.expression || ''), dependentVariable: 'y', variable,
+            xmin, xmax, ymin: null, ymax: null, fontScale: 1, width: size.w, height: size.h,
+          }, null, { center: pctToScene(canvas, num(args.cx, free.cx), num(args.cy, free.cy)), onAdded: resolve });
+          setTimeout(() => resolve(null), 5000);
         });
-        return { ok: true, points: data.data.length };
+        return graph ? placed(graph) : { ok: false, message: 'the graph could not be drawn' };
       }
       return { error: data.message || 'graph failed' };
     }
     case 'get_objects': {
-      const objects = canvas.getObjects()
-        .filter((o) => o.selectable !== false && !o._isGhost)
-        .map((o) => {
-          const r = o.getBoundingRect();
-          const tl = sceneToPct(canvas, r.left, r.top);
-          const br = sceneToPct(canvas, r.left + r.width, r.top + r.height);
-          const out = {
-            id: ensureId(o),
-            type: o.type,
-            x: Math.round(tl.x),
-            y: Math.round(tl.y),
-            width: Math.round(br.x - tl.x),
-            height: Math.round(br.y - tl.y),
-          };
-          if (o.text) out.text = String(o.text).slice(0, 40);
-          return out;
-        });
-      return { objects };
+      const all = canvas.getObjects().filter((o) => !o._isGhost && !o._cad && !o._isCalib && o.selectable !== false);
+      const cad = cadApiSummary().entities.length;
+      return {
+        board: boardView(),
+        objects: all.map((o) => describe(canvas, o)),
+        ...(cad ? { cadSketch: `${cad} CAD lines/circles are also on the board: see cad_get_sketch` } : {}),
+      };
     }
     case 'delete_object':
     case 'erase_at': {
-      const o = resolveTarget(canvas, args);
-      if (!o) return { ok: false, message: 'shape not found' };
-      canvas.remove(o);
+      const ids = Array.isArray(args.ids) ? args.ids.map(String) : null;
+      const targets = ids ? ids.map((id) => findById(canvas, id)).filter(Boolean) : [resolveTarget(canvas, args)].filter(Boolean);
+      if (!targets.length) return { ok: false, message: 'shape not found' };
+      const gone = new Set(targets);
+      targets.forEach((o) => {
+        labelsOf(canvas, o).forEach((t) => gone.add(t));
+        const label = o._connect && canvas.getObjects().find((t) => t.id && t.id === o._connect.labelId);
+        if (label) gone.add(label);
+      });
+      const names = new Set([...gone].map((o) => o.id).filter(Boolean));
+      const loose = canvas.getObjects().filter((o) => o._connect && !gone.has(o) && (names.has(o._connect.from) || names.has(o._connect.to)));
+      const list = [...gone];
+      historySuspend(() => list.forEach((o) => canvas.remove(o)));
+      pushComposite((c) => list.forEach((o) => c.add(o)));
       canvas.requestRenderAll();
-      return { ok: true };
+      const missing = ids ? ids.filter((id) => !targets.some((o) => o._aiId === id) && ![...gone].some((o) => o._aiId === id)) : [];
+      return {
+        ok: true,
+        erased: list.map((o) => ensureId(o)),
+        ...(missing.length ? { notFound: missing } : {}),
+        ...(loose.length ? { looseConnectors: loose.map((o) => ensureId(o)), hint: 'these arrows/lines were attached to what you erased; erase or redraw them if they are no longer wanted' } : {}),
+      };
     }
     case 'move_object': {
       const o = resolveTarget(canvas, args);
       if (!o) return { ok: false, message: 'shape not found' };
+      if (o._connect) return { ok: false, message: 'this line follows the two shapes it connects: move those instead' };
       // Absolute placement (toCx,toCy = where the CENTRE should land) beats
       // relative dx,dy for layout work: rearranging a diagram means "put this
       // box at 30,20", and making the agent difference that against the
       // current position itself is a needless source of drift.
-      if (args.toCx != null || args.toCy != null) {
-        const r = o.getBoundingRect();
-        const now = sceneToPct(canvas, r.left + r.width / 2, r.top + r.height / 2);
-        const d = pctLen(canvas, num(args.toCx, now.x) - now.x, num(args.toCy, now.y) - now.y);
-        o.set({ left: o.left + d.w, top: o.top + d.h });
-      } else {
-        const d = pctLen(canvas, args.dx, args.dy);
-        o.set({ left: o.left + d.w, top: o.top + d.h });
-      }
-      o.setCoords();
-      canvas.requestRenderAll();
-      return { ok: true, id: ensureId(o), bbox: bboxPct(canvas, o) };
+      const c = o.getCenterPoint();
+      const now = sceneToPct(canvas, c.x, c.y);
+      const to = args.toCx != null || args.toCy != null
+        ? pctToScene(canvas, num(args.toCx, now.x), num(args.toCy, now.y))
+        : pctToScene(canvas, now.x + num(args.dx), now.y + num(args.dy));
+      const labels = labelsOf(canvas, o);
+      change(canvas, [o, ...labels], () => { shift(o, to.x - c.x, to.y - c.y); labels.forEach((t) => shift(t, to.x - c.x, to.y - c.y)); });
+      return placed(o);
     }
     case 'resize_object':
     case 'scale_object': {
       const o = resolveTarget(canvas, args);
       if (!o) return { ok: false, message: 'shape not found' };
-      const f = num(args.factor, 1);
-      if (f > 0) {
-        o.set({ scaleX: (o.scaleX || 1) * f, scaleY: (o.scaleY || 1) * f });
-        o.setCoords();
-        canvas.requestRenderAll();
+      if (o._connect) return { ok: false, message: 'this line follows the two shapes it connects: move or resize those instead' };
+      const factor = num(args.factor, 0);
+      if (!(factor > 0) && args.width == null && args.height == null) {
+        return { ok: false, message: 'give width and/or height (percent), or factor' };
       }
-      return { ok: true, id: ensureId(o), bbox: bboxPct(canvas, o) };
+      const labels = labelsOf(canvas, o);
+      const c = o.getCenterPoint();
+      const px = pctLen(canvas, args.width, args.height);
+      let w = args.width != null ? px.w : null;
+      let h = args.height != null ? px.h : null;
+      if (w == null && h == null) { w = o.width * o.scaleX * factor; h = o.height * o.scaleY * factor; }
+      change(canvas, [o, ...labels], () => {
+        // Text keeps its proportions; a graph is re-rendered from its scale.
+        if (isText(o)) {
+          const f = factor > 0 ? factor : Math.min(w != null ? w / o.width : Infinity, h != null ? h / o.height : Infinity);
+          o.set({ fontSize: Math.max(8, o.fontSize * f) });
+          o.initDimensions();
+          o.setPositionByOrigin(c, 'center', 'center');
+        } else reshape(o, labels, { w, h });
+      });
+      return placed(o);
+    }
+    case 'arrange_objects': {
+      const items = (Array.isArray(args.ids) ? args.ids : []).map((id) => findById(canvas, String(id)));
+      if (items.length < 2 || items.some((o) => !o || o._connect)) {
+        return { ok: false, message: 'ids must be 2 or more shapes on the board, in the order you want them (not connectors: those follow by themselves)' };
+      }
+      const labels = items.map((o) => labelsOf(canvas, o));
+      const row = args.direction !== 'column';
+      const size = pctLen(canvas, args.width, args.height);
+      const { free } = boardView();
+      const centre = pctToScene(canvas, num(args.cx, free.cx), num(args.cy, free.cy));
+      const room = pctLen(canvas, free.width * 0.94, free.height * 0.94);
+      let gap = pctLen(canvas, num(args.gap, 8), num(args.gap, 8));
+      change(canvas, [...items, ...labels.flat()], () => {
+        items.forEach((o, i) => {
+          if (args.width != null || args.height != null) {
+            reshape(o, labels[i], { w: args.width != null ? size.w : null, h: args.height != null ? size.h : null });
+          }
+        });
+        const len = (o) => (row ? o.width * o.scaleX : o.height * o.scaleY);
+        const total = items.reduce((sum, o) => sum + len(o), 0);
+        // Rather a smaller gap than a row that runs off the visible board.
+        const most = ((row ? room.w : room.h) - total) / (items.length - 1);
+        gap = Math.max(10, Math.min(row ? gap.w : gap.h, most));
+        let at = (row ? centre.x : centre.y) - (total + gap * (items.length - 1)) / 2;
+        items.forEach((o, i) => {
+          const mid = at + len(o) / 2;
+          reshape(o, labels[i], row ? { cx: mid, cy: centre.y } : { cx: centre.x, cy: mid });
+          at += len(o) + gap;
+        });
+      });
+      return { ok: true, objects: items.map((o) => { const { ok, ...rest } = placed(o); return rest; }) };
     }
     case 'set_color': {
       const o = resolveTarget(canvas, args);
       if (!o) return { ok: false, message: 'shape not found' };
-      applyColor(o, String(args.color || 'black'));
-      canvas.requestRenderAll();
+      change(canvas, [o], () => applyColor(o, String(args.color || 'black')));
       return { ok: true, id: ensureId(o) };
     }
     case 'style_object': {
       const o = resolveTarget(canvas, args);
       if (!o) return { ok: false, message: 'shape not found' };
-      if (args.color != null) o.set({ stroke: String(args.color) });
-      if (args.strokeWidth != null) o.set({ strokeWidth: num(args.strokeWidth, o.strokeWidth) });
-      if (args.lineStyle != null) o.set({ strokeDashArray: dashFor(String(args.lineStyle), o.strokeWidth) });
-      if (args.fill != null || args.fillOpacity != null) {
-        // Text keeps a solid fill (its colour); geometry gets an rgba fill.
-        if (o.type === 'i-text' || o.type === 'text') {
-          if (args.fill != null) o.set({ fill: String(args.fill) });
-        } else {
-          // Opacity-only change: reuse the current fill's colour (parseColor
-          // also understands the rgba() string a previous styling produced).
-          const base = args.fill != null ? args.fill : o.fill;
-          if (args.fillOpacity != null && args.fill == null && !parseColor(String(base || ''))) {
-            return { ok: false, message: `cannot change opacity: current fill "${base || 'none'}" has no colour — pass fill too` };
-          }
-          o.set({ fill: toRgba(base, args.fillOpacity) });
+      // Opacity-only change: reuse the current fill's colour (parseColor also
+      // understands the rgba() string a previous styling produced).
+      const base = args.fill != null ? args.fill : o.fill;
+      if (!isText(o) && args.fillOpacity != null && args.fill == null && !parseColor(String(base || ''))) {
+        return { ok: false, message: `cannot change opacity: current fill "${base || 'none'}" has no colour — pass fill too` };
+      }
+      change(canvas, [o], () => {
+        if (isText(o)) {
+          // A text's colour is its fill; an outline would only make it blurry.
+          const color = args.color != null ? args.color : args.fill;
+          if (color != null) o.set({ fill: String(color) });
+          return;
         }
-      }
-      if (args.cornerRadius != null && o.type === 'rect') {
-        const r = Math.max(0, num(args.cornerRadius, 0));
-        o.set({ rx: r, ry: r });
-      }
-      o.set({ dirty: true });
-      canvas.requestRenderAll();
+        if (args.color != null) o.set({ stroke: String(args.color) });
+        if (args.strokeWidth != null) o.set({ strokeWidth: num(args.strokeWidth, o.strokeWidth) });
+        if (args.lineStyle != null) o.set({ strokeDashArray: dashFor(String(args.lineStyle), o.strokeWidth) });
+        if (args.fill != null || args.fillOpacity != null) o.set({ fill: toRgba(base, args.fillOpacity) });
+        if (args.cornerRadius != null && o.type === 'rect') {
+          const radius = Math.max(0, num(args.cornerRadius, 0));
+          o.set({ rx: radius, ry: radius });
+        }
+        o.set({ dirty: true });
+      });
       return { ok: true, id: ensureId(o) };
     }
     case 'reorder_object': {
@@ -598,7 +830,7 @@ export async function executeAction(name, args = {}) {
       cloned.setCoords();
       canvas.add(cloned);
       canvas.requestRenderAll();
-      return { ok: true, id: ensureId(cloned) };
+      return placed(cloned);
     }
     case 'analyze_equation': {
       const data = await extractEquation();
@@ -876,12 +1108,10 @@ export async function executeAction(name, args = {}) {
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
     case 'cad_sketch_rect': {
-      const sz = pctLen(canvas, num(args.width, 10), num(args.height, 10));
+      if (args.realWidth != null || args.realHeight != null) return realRect(canvas, args);
+      const sz = sizeOf(canvas, args);
       const p = topLeftOf(canvas, args, sz);
-      const res = cadApiSketchChain(
-        [p, { x: p.x + sz.w, y: p.y }, { x: p.x + sz.w, y: p.y + sz.h }, { x: p.x, y: p.y + sz.h }],
-        true
-      );
+      const res = cadApiSketchChain(rectCorners(p, sz), true);
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
     case 'cad_sketch_circle': {
@@ -947,8 +1177,14 @@ export async function executeAction(name, args = {}) {
       const res = cadApiDelete(args.ids);
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
+    case 'cad_fit_view': {
+      const { free } = boardView();
+      const c = pctToScene(canvas, free.cx, free.cy);
+      const size = pctLen(canvas, free.width * 0.85, free.height * 0.85);
+      return cadApiFit(c, size) ? { ok: true, ...cadStatusOf() } : { ok: false, message: 'there is no CAD sketch with a scale yet' };
+    }
     case 'cad_offset': {
-      const res = cadApiOffset(args.entityIds, num(args.distance, 0));
+      const res = cadApiOffset(args.entityIds, args.distance, args.side);
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
 
@@ -957,12 +1193,41 @@ export async function executeAction(name, args = {}) {
   }
 }
 
+const rectCorners = (p, sz) =>
+  [p, { x: p.x + sz.w, y: p.y }, { x: p.x + sz.w, y: p.y + sz.h }, { x: p.x, y: p.y + sz.h }];
+
+// A CAD rectangle given by its real size: drawn to scale and dimensioned at once.
+// The first one in a sketch also picks the scale, so that it fills a good part of
+// the visible board.
+function realRect(canvas, args) {
+  const w = cadApiLength(args.realWidth);
+  const h = cadApiLength(args.realHeight);
+  if (!(w > 0) || !(h > 0)) return { ok: false, message: "give both realWidth and realHeight as lengths, e.g. '4 m' and '3500'" };
+  const { free } = boardView();
+  const room = pctLen(canvas, free.width * 0.75, free.height * 0.75); // leaves space for walls and dimensions
+  const mmPerPx = cadApiScale() || Math.max(w / room.w, h / room.h);
+  const sz = { w: w / mmPerPx, h: h / mmPerPx };
+  const res = cadApiSketchChain(rectCorners(topLeftOf(canvas, args, sz), sz), true);
+  if (res.error || res.lineIds.length !== 4) return { ok: false, message: res.error || 'too close to existing sketch points; place it elsewhere' };
+  const [top, , , left] = res.lineIds;
+  const dims = [[top, args.realWidth], [left, args.realHeight]]
+    .map(([id, value]) => cadApiDimension({ entityIds: [id], expr: String(value) }));
+  const failed = dims.find((d) => d.error);
+  if (failed) return { ok: false, message: failed.error, ...res };
+  return { ...res, dimIds: dims.map((d) => d.id), ...cadStatusOf() };
+}
+
 // Post-operation sketch health for cad_* tool results: did the solver keep up,
 // and how constrained is the sketch now — the model uses this to detect
 // conflicts immediately instead of on the next video frame.
 function cadStatusOf() {
   const s = cadApiSummary();
+  const canvas = getCanvas();
+  const pts = s.points.map((p) => sceneToPct(canvas, p.x, p.y));
+  const [x, y] = [Math.min(...pts.map((p) => p.x)), Math.min(...pts.map((p) => p.y))];
+  const problem = pts.length && visibilityProblem({ x, y, width: Math.max(...pts.map((p) => p.x)) - x, height: Math.max(...pts.map((p) => p.y)) - y });
   return {
+    ...(problem ? { warning: `The sketch is ${problem}. When it is finished, call cad_fit_view.` } : {}),
     solve: { ok: s.solve.ok, maxResidual: round1(s.solve.maxResidual) },
     degreesOfFreedom: s.degreesOfFreedom,
     hasScale: !!s.mmPerPx,

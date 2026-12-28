@@ -9,7 +9,8 @@
 // A "Smart shapes" setting (off / manual / auto) controls when snapping fires.
 // Hold Space to temporarily drop into Select without leaving the current mode.
 
-import { pathToPoints, recognizeStroke } from './shapes.js';
+import { aimHead } from './connectors.js';
+import { pathToPoints, recognizeStroke, withArrowhead } from './shapes.js';
 import { cadHandleStroke, cadHandleClick, isCadTap, notifyModeChanged } from './cad/cad-mode.js';
 import { pointerSlop } from './pointer.js';
 import { snapPointToShapes, toTargetLocal, fromTargetLocal } from './edge-snap.js';
@@ -111,6 +112,7 @@ function _snapEndpointsToEdges(shape, indices) {
     }
   });
   if (changed) {
+    if (shape._arrowEnd) aimHead(shape);
     shape._edgeAnchors = anchors;
     shape.setBoundingBox(true);
     shape.setCoords();
@@ -131,14 +133,24 @@ function _reapplyAnchors(skip) {
     // its points and make it jump. The whole selection moves rigidly anyway, so
     // the anchored vertices stay glued without any re-pinning.
     if (poly.group) continue;
+    let moved = false;
     for (const key of Object.keys(poly._edgeAnchors)) {
       const a = poly._edgeAnchors[key];
       if (!a || !a.target || !objs.includes(a.target)) continue;
       applyVertexSceneMove(poly, Number(key), fromTargetLocal(a.target, a.local));
-      any = true;
+      moved = any = true;
     }
+    if (moved) _aimHeadOnBoard(poly);
   }
   if (any) _canvas.requestRenderAll();
+}
+
+// An arrow's head follows the direction its shaft has now.
+function _aimHeadOnBoard(poly) {
+  if (!poly._arrowEnd || poly.points.length < 5) return;
+  const tip = poly.points.length - 4;
+  const shaft = [tip - 1, tip].map((i) => getVertexScenePosition(poly, i));
+  withArrowhead(shaft).slice(2).forEach((p, i) => applyVertexSceneMove(poly, tip + 1 + i, p));
 }
 
 // After a node was dragged: re-anchor it to the nearest shape edge if released
@@ -155,6 +167,7 @@ function _reanchorNodeAfterDrag(poly, i) {
   } else if (poly._edgeAnchors[i]) {
     delete poly._edgeAnchors[i]; // dropped in open space → detach
   }
+  _aimHeadOnBoard(poly);
   _canvas.requestRenderAll();
 }
 
@@ -254,10 +267,10 @@ function _onPathCreated(e) {
 
   // Edge snap: if an open polyline/line's start or end was drawn close to an
   // existing shape's outline, pull that endpoint onto the edge for a clean join.
-  // An arrow-ended polyline's LAST points are its arrowhead wings, not a free
-  // endpoint — snapping those would mangle the head, so only the start snaps.
-  if (result.type === 'line' || result.type === 'polyline') {
-    _snapEndpointsToEdges(shape, result.arrowEnd ? [0] : undefined);
+  // An arrow's last three points are its head; its tip comes before them.
+  if (['line', 'arrow', 'polyline'].includes(result.type)) {
+    shape._arrowEnd = !!result.arrowEnd || result.type === 'arrow';
+    _snapEndpointsToEdges(shape, shape._arrowEnd ? [0, shape.points.length - 4] : undefined);
   }
 
   // Replace the freehand stroke with the clean shape. Keep the stroke's own

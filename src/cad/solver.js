@@ -83,6 +83,28 @@ function buildSystem(sketch, pins, dimValues) {
     });
   };
 
+  // Point p sits at signed perpendicular distance `goal` from a line: 0 is on the
+  // line, positive is to the left of its p1 → p2 direction as seen on the board.
+  const fromLine = (pointId, lineId, goal) => {
+    const l = line(lineId);
+    const p = pointVar.get(pointId);
+    if (!l || p === undefined) return;
+    add(WEIGHT.constraint, [p, p + 1, l[0], l[0] + 1, l[1], l[1] + 1], (x, g) => {
+      const dx = x[l[1]] - x[l[0]];
+      const dy = x[l[1] + 1] - x[l[0] + 1];
+      const len = Math.hypot(dx, dy) || 1e-9;
+      const vx = x[p] - x[l[0]];
+      const vy = x[p + 1] - x[l[0] + 1];
+      const nx = dy / len;
+      const ny = -dx / len;
+      const t = (vx * dx + vy * dy) / (len * len); // where along the line p sits
+      g[0] = nx; g[1] = ny;
+      g[2] = -(1 - t) * nx; g[3] = -(1 - t) * ny;
+      g[4] = -t * nx; g[5] = -t * ny;
+      return vx * nx + vy * ny - goal;
+    });
+  };
+
   for (const c of sketch.constraints) {
     switch (c.type) {
       case 'horizontal': {
@@ -139,25 +161,12 @@ function buildSystem(sketch, pins, dimValues) {
         }
         break;
       }
-      case 'pointOnLine': {
-        const l = line(c.line);
-        const p = pointVar.get(c.point);
-        if (l && p !== undefined) {
-          add(WEIGHT.constraint, [p, p + 1, l[0], l[0] + 1, l[1], l[1] + 1], (x, g) => {
-            const dx = x[l[1]] - x[l[0]];
-            const dy = x[l[1] + 1] - x[l[0] + 1];
-            const len = Math.hypot(dx, dy) || 1e-9;
-            const vx = x[p] - x[l[0]];
-            const vy = x[p + 1] - x[l[0] + 1];
-            const nx = dy / len;
-            const ny = -dx / len;
-            const t = (vx * dx + vy * dy) / (len * len); // where along the line p sits
-            g[0] = nx; g[1] = ny;
-            g[2] = -(1 - t) * nx; g[3] = -(1 - t) * ny;
-            g[4] = -t * nx; g[5] = -t * ny;
-            return vx * nx + vy * ny; // perpendicular distance
-          });
-        }
+      case 'pointOnLine':
+        fromLine(c.point, c.line, 0);
+        break;
+      case 'offset': {
+        const v = dimValues.get(c.id);
+        if (Number.isFinite(v)) c.pairs.forEach((q) => fromLine(q.point, q.line, (q.side * v) / u));
         break;
       }
       case 'fix': {

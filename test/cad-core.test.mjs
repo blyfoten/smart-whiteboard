@@ -88,7 +88,7 @@ check('sketch: mergePoints rewrites refs and drops degenerate lines', () => {
   assert.equal(s.constraints.length, 0);
 });
 
-check('sketch: offsetChain parallel-copies a single line with dimensioned caps', () => {
+check('sketch: offsetChain parallel-copies a single line with square caps', () => {
   const s = new Sketch();
   const a = s.addPoint(0, 0);
   const b = s.addPoint(100, 0);
@@ -102,10 +102,9 @@ check('sketch: offsetChain parallel-copies a single line with dimensioned caps',
   near(nb.y, 20);
   near(na.x, 0);
   near(nb.x, 100);
-  // caps are dimensioned to the offset distance
-  const dims = s.constraints.filter((c) => c.type === 'distance');
-  assert.equal(dims.length, 2);
-  dims.forEach((d) => near(s.evalDim(d.expr), 20));
+  // one driving dimension holds the distance
+  assert.equal(s.constraints.filter((c) => c.expr !== undefined).length, 1);
+  near(s.evalDim(res.offset.expr), 20);
   // new line is constrained parallel to the source
   assert.ok(s.constraints.some((c) => c.type === 'parallel' && (c.a === l.id || c.b === l.id)));
 });
@@ -122,6 +121,39 @@ check('sketch: offsetChain miters a right-angle corner', () => {
   const corner = res.points[1];
   near(corner.x, 90);
   near(corner.y, 10);
+});
+
+check('sketch: an offset wall keeps its thickness when the room is resized', () => {
+  // A room with a door opening in the bottom wall, drawn as one open chain.
+  // Reversing a line's end points must not send its face to the other side.
+  for (const flip of [false, true]) {
+    const s = new Sketch();
+    s.mmPerPx = 10;
+    s.setParam('t', '100');
+    const { lines, points } = s.addChain([
+      { x: 1400, y: 3000 }, { x: 4000, y: 3000 }, { x: 4000, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 3000 }, { x: 500, y: 3000 },
+    ], false);
+    if (flip) [lines[1].p1, lines[1].p2] = [lines[1].p2, lines[1].p1];
+    lines.forEach((l, i) => s.addConstraint({ type: i % 2 ? 'vertical' : 'horizontal', line: l.id }));
+    s.addConstraint({ type: 'fix', point: points[3].id, x: 0, y: 0 });
+    const ids = lines.map((l) => l.id);
+    const res = s.offsetChain(ids, 100 * s.outerSide(ids), 't');
+    assert.ok(solveSketch(s).ok);
+    const free = s.degreesOfFreedom();
+    s.addConstraint({ type: 'distance', p1: points[2].id, p2: points[3].id, expr: '5000' });
+    s.addConstraint({ type: 'distance', p1: points[3].id, p2: points[4].id, expr: '2500' });
+    assert.ok(solveSketch(s).ok);
+    assert.equal(s.degreesOfFreedom(), free - 2);
+    const [, , ne, nw, sw] = res.points;
+    near(ne.x, 5100, 0.2); near(ne.y, -100, 0.2);
+    near(nw.x, -100, 0.2); near(sw.y, 2600, 0.2);
+    s.setParam('t', '200'); // the parameter drives every wall at once
+    assert.ok(solveSketch(s).ok);
+    near(ne.x, 5200, 0.2); near(ne.y, -200, 0.2); near(nw.x, -200, 0.2); near(sw.y, 2700, 0.2);
+    // deleting the walls leaves no half-dead constraint behind
+    [...res.lines, ...res.caps].forEach((l) => s.removeEntity(l.id));
+    assert.ok(!s.constraints.some((c) => c.type === 'offset'));
+  }
 });
 
 check('sketch: offsetChain rejects a branching (non-chain) selection', () => {

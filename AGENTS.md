@@ -20,8 +20,10 @@ for the online code agent.
 ## Traps
 
 1. **A new voice tool must be wired in THREE places.** The declaration in
-   `voice-server.js`, a `case` in `executeAction` in `src/canvas-actions.js`,
-   and the implementation itself (e.g. a `cadApi*` function in
+   `voice-server.js`
+   (`tool(name, description, arguments, required)`; what the argument means goes on
+   the argument, a fixed set of words is a `ONE_OF`), a `case` in `executeAction`
+   in `src/canvas-actions.js`, and the implementation itself (e.g. a `cadApi*` function in
    `src/cad/cad-mode.js`). Miss the dispatch and the model gets a tool that
    answers `unknown action: <name>` — declared but dead. Before committing,
    `search_code` your new tool name and check it appears in all three.
@@ -38,6 +40,10 @@ for the online code agent.
 5. **The pure modules are unit-tested** (`shape-classifier.js`, `cad/expr.js`,
    `cad/sketch.js`, `cad/solver.js`, `debug/bug-report.js`,
    `debug/workspace.js`). Change one, add a test.
+
+6. **Change existing objects through `change()`** (`src/history.js`), not with a bare
+   `o.set()`: it makes one undo step and fires `object:modified`, which is what
+   autosave and attached arrows listen to.
 
 ---
 

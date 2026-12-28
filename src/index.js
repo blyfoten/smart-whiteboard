@@ -11,6 +11,7 @@ import { initGraphResize } from './api.js';
 import { initHistory } from './history.js';
 import { initStatePersistence } from './state.js';
 import { initDrawSettings } from './draw-settings.js';
+import { initConnectors } from './connectors.js';
 import { initMoveSnap } from './snap-move.js';
 import { initBoards, registerBoardExtension } from './boards.js';
 import { initBoardsPanel } from './boards-panel.js';
@@ -54,6 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
       setupCanvasEventListeners();
       initModes(canvas);
       initDrawSettings(); // restore pen/shape colour, fill, corner radius
+      initConnectors(canvas); // arrows between shapes follow them
       initMoveSnap(canvas); // align-to-objects snapping while moving (toggleable)
       initGraphResize(canvas); // re-render graphs crisply when resized
       initEquationSelection(canvas); // selecting an equation shows the action menu

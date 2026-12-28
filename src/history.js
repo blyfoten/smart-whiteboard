@@ -68,11 +68,14 @@ export function undo(canvas) {
   });
 }
 
+const LOOKS = ['stroke', 'fill', 'strokeWidth', 'strokeDashArray', 'rx', 'ry', 'fontSize', 'text'];
+
 function snapshot(o) {
   const s = {
     left: o.left, top: o.top, width: o.width, height: o.height,
     scaleX: o.scaleX, scaleY: o.scaleY, angle: o.angle, skewX: o.skewX, skewY: o.skewY,
   };
+  LOOKS.forEach((k) => { if (o[k] !== undefined) s[k] = o[k]; });
   if (Array.isArray(o.points)) s.points = o.points.map((p) => ({ x: p.x, y: p.y }));
   if (o.pathOffset) s.pathOffset = { x: o.pathOffset.x, y: o.pathOffset.y };
   return s;
@@ -84,8 +87,23 @@ function restore(o, s) {
     left: s.left, top: s.top, width: s.width, height: s.height,
     scaleX: s.scaleX, scaleY: s.scaleY, angle: s.angle, skewX: s.skewX, skewY: s.skewY,
   });
+  LOOKS.forEach((k) => { if (k in s) o.set(k, s[k]); });
   if (s.pathOffset) o.pathOffset = { x: s.pathOffset.x, y: s.pathOffset.y };
   o.setCoords();
+}
+
+// Change existing objects from code as ONE undo step, and announce it the way a
+// drag would, so that autosave runs and whatever is attached to them follows.
+export function change(canvas, objects, fn) {
+  const before = objects.map((o) => [o, snapshot(o)]);
+  const result = suspend(fn);
+  record({ undo: () => before.forEach(([o, s]) => restore(o, s)) });
+  suspend(() => objects.forEach((o) => {
+    o.setCoords();
+    canvas.fire('object:modified', { target: o });
+  }));
+  canvas.requestRenderAll();
+  return result;
 }
 
 // Wire automatic recording of adds / removals / modifications onto a canvas.
