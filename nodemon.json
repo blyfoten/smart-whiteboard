@@ -4,10 +4,27 @@
     "restarts the server on every src/ edit too — but src/ is the browser bundle,",
     "which webpack already rebuilds, so those restarts only drop live voice sessions.",
     "That matters most in debug mode: the coding agent edits src/ while the user is",
-    "mid-conversation with it. Watch the server's own files only."
+    "mid-conversation with it. So everything but the server's own files is ignored.",
+    "Keep watching the folder, not files by name: git replaces a file instead of",
+    "writing into it, and a file watched by name is lost after the first time, so",
+    "the next deploy would leave the old server running."
   ],
-  "watch": ["server.js", "voice-server.js", "debug-routes.js", "providers", "debug"],
+  "watch": [
+    "."
+  ],
   "ext": "js,json",
-  "ignore": ["src/**", "public/**", "test/**", "node_modules/**", ".debug-sessions/**", "docs/**"],
+  "ignore": [
+    "src/**",
+    "public/**",
+    "test/**",
+    "node_modules/**",
+    ".debug-sessions/**",
+    ".claude/**",
+    "docs/**",
+    "webpack.config.js",
+    "package.json",
+    "package-lock.json",
+    "nodemon.json"
+  ],
   "delay": 1000
 }
