@@ -1,8 +1,8 @@
 // providers/openai.js — OpenAI vision extract + text solve via the official SDK.
 //
 // The caller passes the model id to use (the server resolves it from the
-// selected tier — see providers/catalogue.js, where the GPT-5.6 ladder is
-// luna → terra → sol). Falls back to the catalogue's default tier when called
+// selected tier — see providers/catalogue.js, where the GPT-6 ladder is
+// luna → sol → astra). Falls back to the catalogue's default tier when called
 // without one, so direct use still works.
 
 const { SYSTEM_PROMPT, EXTRACT_USER_PROMPT } = require('./schema');

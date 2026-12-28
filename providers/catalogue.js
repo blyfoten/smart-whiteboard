@@ -4,8 +4,8 @@
 // "Model tier" control regardless of which provider is selected:
 //
 //   fast     — cheapest / lowest latency   (Luna · Flash-Lite · Haiku)
-//   balanced — the everyday workhorse      (Terra · Flash     · Sonnet)
-//   max      — deepest reasoning           (Sol   · Helium    · Opus)
+//   balanced — the everyday workhorse      (Sol   · Helium    · Sonnet)
+//   max      — deepest reasoning           (Astra · Neon      · Opus)
 //
 // The catalogue lives on the server and the client only ever sends a TIER KEY.
 // Model ids are never accepted from the browser: an attacker (or a stray bug)
@@ -24,9 +24,9 @@ const CATALOGUE = {
     gpt: {
         label: 'OpenAI',
         tiers: {
-            fast: { name: 'Luna', model: process.env.OPENAI_MODEL_FAST || 'gpt-5.6-luna' },
-            balanced: { name: 'Terra', model: process.env.OPENAI_MODEL_BALANCED || 'gpt-5.6-terra' },
-            max: { name: 'Sol', model: process.env.OPENAI_MODEL_MAX || 'gpt-5.6-sol' },
+            fast: { name: 'Luna', model: process.env.OPENAI_MODEL_FAST || 'gpt-6-luna' },
+            balanced: { name: 'Sol', model: process.env.OPENAI_MODEL_BALANCED || 'gpt-6.2-sol' },
+            max: { name: 'Astra', model: process.env.OPENAI_MODEL_MAX || 'gpt-6.3-astra' },
         },
         legacy: { vision: 'OPENAI_VISION_MODEL', solve: 'OPENAI_SOLVE_MODEL' },
     },
@@ -34,10 +34,10 @@ const CATALOGUE = {
         label: 'Gemini',
         tiers: {
             fast: { name: 'Flash-Lite', model: process.env.GEMINI_MODEL_FAST || 'gemini-3.5-flash-lite' },
-            balanced: { name: 'Flash', model: process.env.GEMINI_MODEL_BALANCED || 'gemini-3.8-flash' },
-            // gemini-4-carbon is stronger but has no free quota: it needs a key with
-            // billing. Set GEMINI_MODEL_MAX to use it.
-            max: { name: 'Helium', model: process.env.GEMINI_MODEL_MAX || 'gemini-helium' },
+            balanced: { name: 'Helium', model: process.env.GEMINI_MODEL_BALANCED || 'gemini-helium' },
+            // Needs a key with billing; without one gemini.js answers with the
+            // balanced model instead.
+            max: { name: 'Neon', model: process.env.GEMINI_MODEL_MAX || 'gemini-4-neon' },
         },
         legacy: { vision: 'GEMINI_MODEL', solve: 'GEMINI_MODEL' },
     },
@@ -91,4 +91,4 @@ function publicCatalogue() {
     return { tiers: TIERS, defaultTier: DEFAULT_TIER, providers };
 }
 
-module.exports = { TIERS, DEFAULT_TIER, canonical, isValidTier, resolveModel, publicCatalogue };
+module.exports = { CATALOGUE, TIERS, DEFAULT_TIER, canonical, isValidTier, resolveModel, publicCatalogue };

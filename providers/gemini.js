@@ -2,11 +2,11 @@
 //
 // The caller passes the model id to use (the server resolves it from the
 // selected tier — see providers/catalogue.js, where the ladder is Flash-Lite →
-// Flash → Helium). responseMimeType forces raw JSON, so the markdown-fence
+// Helium → Neon). responseMimeType forces raw JSON, so the markdown-fence
 // fallback in extract() is purely defensive.
 
 const { SYSTEM_PROMPT, EXTRACT_USER_PROMPT } = require('./schema');
-const { resolveModel } = require('./catalogue');
+const { resolveModel, CATALOGUE } = require('./catalogue');
 
 // Guard the SDK require so a not-yet-installed package disables this provider
 // rather than crashing the whole server.
@@ -32,6 +32,19 @@ function parseJsonLoose(text) {
     }
 }
 
+// Google's strongest models have no free quota, so on a key without billing the max
+// tier always answers 429. Use the balanced model then rather than failing.
+async function generate(request) {
+    try {
+        return await genAI.models.generateContent(request);
+    } catch (e) {
+        const fallback = CATALOGUE.gemini.tiers.balanced.model;
+        if (e.status !== 429 || request.model !== CATALOGUE.gemini.tiers.max.model || request.model === fallback) throw e;
+        console.warn(`Gemini: no quota for ${request.model} — using ${fallback} instead.`);
+        return genAI.models.generateContent({ ...request, model: fallback });
+    }
+}
+
 module.exports = {
     name: 'gemini',
     isConfigured: () => !!genAI,
@@ -42,7 +55,7 @@ module.exports = {
         const mimeType = m ? m[1] : 'image/jpeg';
         const data = m ? m[2] : image.split(',')[1];
 
-        const result = await genAI.models.generateContent({
+        const result = await generate({
             model: model || resolveModel('gemini', null, 'vision'),
             contents: [
                 { inlineData: { mimeType, data } },
@@ -61,7 +74,7 @@ module.exports = {
 
 Please provide a clear, concise solution. Don't use markdown formatting in your response.
 Simply start with "The solution is:" followed by the answer.`;
-        const result = await genAI.models.generateContent({ model: model || resolveModel('gemini', null, 'solve'), contents: prompt });
+        const result = await generate({ model: model || resolveModel('gemini', null, 'solve'), contents: prompt });
         let solution = (result.text || '').trim();
         if (solution.includes('The solution is:')) {
             solution = solution.split('The solution is:')[1].trim();

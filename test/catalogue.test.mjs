@@ -50,7 +50,7 @@ check('an unknown or missing tier falls back to the default', () => {
   assert.equal(catalogue.resolveModel('gpt', null), fallback);
   // A client sending a model id instead of a tier key gets the default, never
   // the id it asked for — the browser must not be able to name a model.
-  assert.equal(catalogue.resolveModel('gpt', 'gpt-5.6-sol'), fallback);
+  assert.equal(catalogue.resolveModel('gpt', 'gpt-6.3-astra'), fallback);
 });
 
 check('unknown providers resolve to null', () => {
@@ -78,7 +78,7 @@ check('legacy single-model env pins still win when set', () => {
   const pinned = req('../providers/catalogue.js');
   assert.equal(pinned.resolveModel('gpt', 'max', 'solve'), 'gpt-legacy-pin');
   // ...but only for the operation it pins.
-  assert.equal(pinned.resolveModel('gpt', 'max', 'vision'), 'gpt-5.6-sol');
+  assert.equal(pinned.resolveModel('gpt', 'max', 'vision'), 'gpt-6.3-astra');
   delete process.env.OPENAI_SOLVE_MODEL;
   delete req.cache[req.resolve('../providers/catalogue.js')];
 });

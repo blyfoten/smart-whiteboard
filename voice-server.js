@@ -145,12 +145,9 @@ function buildTools(includeDebug) {
 // Live models that take audio, video and tool calls together, newest first. The
 // first one that connects is used; each miss can cost an 8s timeout, so only list
 // ids that Google's model list returns for bidiGenerateContent.
-//
-// gemini-live-1 is newer still but is served over a different protocol (Live
-// Interactions), so it cannot simply be added here.
 const CANDIDATE_MODELS = process.env.GEMINI_LIVE_MODEL
     ? [process.env.GEMINI_LIVE_MODEL]
-    : ['gemini-4-live', 'gemini-3.8-live', 'gemini-3.1-flash-live-preview'];
+    : ['gemini-live-1', 'gemini-4-live', 'gemini-3.8-live'];
 
 const SYSTEM_INSTRUCTION = `You are a friendly, concise voice tutor and drawing collaborator on a shared whiteboard.
 You can see the user's board (it streams to you as video), hear them speak, AND draw on it yourself using the provided tools.
