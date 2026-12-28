@@ -4,6 +4,11 @@
 // "2 * sqrt(r)". Deliberately small (recursive descent, no dependencies) so it
 // can live in the bundle without dragging mathjs in, and pure so it's
 // unit-testable in Node. Throws on any syntax error or unknown name.
+//
+// Lengths come out in millimetres. A number may carry a unit ("3.5 m", "350 cm")
+// and be written the Swedish way: decimal comma ("3,5 m") and spaces between
+// thousands ("3 500"). Inside a function call the comma separates arguments, so
+// decimals there need a point: max(3.5 m, w).
 
 const FUNCS = {
   sqrt: Math.sqrt, abs: Math.abs, sin: Math.sin, cos: Math.cos, tan: Math.tan,
@@ -14,11 +19,27 @@ const FUNCS = {
 
 const CONSTS = { pi: Math.PI, e: Math.E };
 
+// Millimetres per unit; the degree sign is accepted on angles and changes nothing.
+const UNITS = { mm: 1, cm: 10, dm: 100, m: 1000, '°': 1 };
+
+const NUMBER = String.raw`\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+`;
+const UNIT = String.raw`(?:\s*(mm|cm|dm|m|°)(?![A-Za-z0-9_(]))?`;
+const LITERAL = new RegExp(String.raw`^\s*-?\s*(?:${NUMBER}|\d+,\d+)${UNIT}\s*$`);
+
+// Is this just a value ("3500", "3,5 m"), as opposed to something computed?
+export function isLiteral(src) {
+  return LITERAL.test(String(src));
+}
+
 function tokenize(src) {
   const tokens = [];
-  const re = /\s*(?:(\d+(?:\.\d+)?|\.\d+)|([A-Za-z_][A-Za-z0-9_]*)|([+\-*/^(),]))/y;
+  const build = (number) => new RegExp(String.raw`\s*(?:(${number})${UNIT}|([A-Za-z_][A-Za-z0-9_]*)|([+\-*/^(),]))`, 'y');
+  const inCall = build(NUMBER);
+  const outside = build(String.raw`\d+,\d+|${NUMBER}`);
+  const parens = []; // for each open parenthesis: does it hold function arguments?
   let pos = 0;
   while (pos < src.length) {
+    const re = parens.includes(true) ? inCall : outside;
     re.lastIndex = pos;
     const m = re.exec(src);
     if (!m || m.index !== pos) {
@@ -26,9 +47,16 @@ function tokenize(src) {
       if (/^\s*$/.test(src.slice(pos))) break;
       throw new Error(`Unexpected character '${src[pos]}' in expression`);
     }
-    if (m[1] !== undefined) tokens.push({ t: 'num', v: parseFloat(m[1]) });
-    else if (m[2] !== undefined) tokens.push({ t: 'name', v: m[2] });
-    else tokens.push({ t: m[3] });
+    if (m[1] !== undefined) {
+      const value = parseFloat(m[1].replace(/[ \u00a0\u202f]/g, '').replace(',', '.'));
+      tokens.push({ t: 'num', v: value * (m[2] ? UNITS[m[2]] : 1) });
+    } else if (m[3] !== undefined) {
+      tokens.push({ t: 'name', v: m[3] });
+    } else {
+      if (m[4] === '(') parens.push(tokens.length > 0 && tokens[tokens.length - 1].t === 'name');
+      if (m[4] === ')') parens.pop();
+      tokens.push({ t: m[4] });
+    }
     pos = re.lastIndex;
   }
   return tokens;

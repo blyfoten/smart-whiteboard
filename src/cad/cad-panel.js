@@ -6,9 +6,8 @@
 // mutations live in cad-mode.js / sketch.js.
 
 import {
-  getSketch, getSolveStatus, onCadChanged, removeConstraintById, render as renderCad,
+  getSketch, getSolveStatus, onCadChanged, removeConstraintById, cadApiSetParam,
 } from './cad-mode.js';
-import { solveSketch } from './solver.js';
 
 let _panel = null;
 let _open = false;
@@ -53,11 +52,21 @@ function statusRow() {
   return row;
 }
 
-function resolveAndRefresh() {
-  const sketch = getSketch();
-  if (!sketch.isEmpty()) solveSketch(sketch);
-  renderCad();
+// Set or remove a parameter through the same path as the voice tools, so that it
+// can be undone and the solve status follows. A rejected value is put back.
+function changeParam(name, expr, remove) {
+  const res = cadApiSetParam(name, expr, remove);
+  if (!res.error) return;
   refresh();
+  if (_panel) _panel.appendChild(el('div', 'cad-status cad-status-bad', res.error));
+}
+
+function scaleRow() {
+  const sketch = getSketch();
+  if (sketch.isEmpty()) return null;
+  return el('div', 'cad-empty', sketch.mmPerPx
+    ? 'Lengths are in mm. You can also type 3,5 m or 350 cm.'
+    : 'No scale yet. Dimension one length you know, and the rest follows.');
 }
 
 function paramsSection() {
@@ -75,8 +84,7 @@ function paramsSection() {
     input.value = p.expr;
     input.title = 'Expression (may reference earlier parameters)';
     input.addEventListener('change', () => {
-      sketch.setParam(p.name, input.value);
-      resolveAndRefresh();
+      changeParam(p.name, input.value);
     });
     row.appendChild(input);
 
@@ -86,8 +94,7 @@ function paramsSection() {
     const del = el('button', 'cad-del', '✕');
     del.title = 'Delete parameter';
     del.addEventListener('click', () => {
-      sketch.removeParam(p.name);
-      resolveAndRefresh();
+      changeParam(p.name, null, true);
     });
     row.appendChild(del);
     sec.appendChild(row);
@@ -104,8 +111,7 @@ function paramsSection() {
   add.addEventListener('click', () => {
     const n = name.value.trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) return;
-    sketch.setParam(n, expr.value.trim() || '0');
-    resolveAndRefresh();
+    changeParam(n, expr.value.trim() || '0');
   });
   addRow.appendChild(name);
   addRow.appendChild(expr);
@@ -145,6 +151,8 @@ function refresh() {
   header.appendChild(close);
   _panel.appendChild(header);
   _panel.appendChild(statusRow());
+  const scale = scaleRow();
+  if (scale) _panel.appendChild(scale);
   _panel.appendChild(paramsSection());
   _panel.appendChild(constraintsSection());
 }

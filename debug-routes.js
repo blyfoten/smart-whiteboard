@@ -6,8 +6,9 @@
 //
 // SAFETY: this feature hands a coding agent write access to the repository the
 // site is served from, and lets it push. It is therefore OFF unless the server
-// is started with DEBUG_AGENT_ENABLED=1, and can additionally require a shared
-// secret (DEBUG_AGENT_TOKEN) sent as X-Debug-Token.
+// is started with DEBUG_AGENT_ENABLED=1, only answers the people named in
+// DEBUG_AGENT_USERS, and can additionally require a shared secret
+// (DEBUG_AGENT_TOKEN) sent as X-Debug-Token.
 
 const sessions = require('./debug/sessions');
 
@@ -22,19 +23,36 @@ function tokenOk(req) {
     return got === expected;
 }
 
-// Why the feature is unavailable, in the words the assistant should relay.
-function unavailableReason() {
+// Who may use the agent: a comma-separated list of the e-mail addresses that the
+// reverse proxy's sign-in reports. "*" allows everyone, for local development.
+// The header is only trustworthy because the server listens where nothing but the
+// proxy can reach it (HOST) and the proxy overwrites whatever a client sends.
+function userAllowed(req) {
+    const allowed = (process.env.DEBUG_AGENT_USERS || '').split(',').map((u) => u.trim().toLowerCase()).filter(Boolean);
+    if (allowed.includes('*')) return true;
+    const user = String((req && req.headers && req.headers['x-auth-request-email']) || '').trim().toLowerCase();
+    return !!user && allowed.includes(user);
+}
+
+// Why the feature is unavailable to this request (HTTP or WebSocket upgrade), in
+// the words the assistant should relay.
+function unavailableReason(req) {
     if (!isEnabled()) {
         return 'Debug mode is switched off on this server. Start it with DEBUG_AGENT_ENABLED=1 to let the coding agent work on the repository.';
     }
     if (!sessions.isConfigured()) {
         return 'The coding agent needs ANTHROPIC_API_KEY (or CLAUDE_API_KEY) set on the server.';
     }
+    if (!(process.env.DEBUG_AGENT_USERS || '').trim()) {
+        return 'Nobody is allowed to use the coding agent yet. Set DEBUG_AGENT_USERS on the server.';
+    }
+    if (req && !userAllowed(req)) return 'Your account is not allowed to use the coding agent.';
     return null;
 }
 
-function available() {
-    return unavailableReason() === null;
+// Without a request this answers "is it set up at all", not "may you use it".
+function available(req) {
+    return unavailableReason(req) === null;
 }
 
 function attachDebugRoutes(app, { limiter } = {}) {
@@ -42,8 +60,8 @@ function attachDebugRoutes(app, { limiter } = {}) {
     const limit = limiter || pass;
 
     const guard = (req, res, next) => {
-        const reason = unavailableReason();
-        if (reason) return res.status(503).json({ success: false, message: reason });
+        const reason = unavailableReason(req);
+        if (reason) return res.status(available() ? 403 : 503).json({ success: false, message: reason });
         if (!tokenOk(req)) return res.status(403).json({ success: false, message: 'Invalid debug token.' });
         next();
     };
@@ -63,10 +81,10 @@ function attachDebugRoutes(app, { limiter } = {}) {
     app.get('/debug/status', (req, res) => {
         res.json({
             success: true,
-            enabled: available(),
-            reason: unavailableReason(),
+            enabled: available(req),
+            reason: unavailableReason(req),
             requiresToken: !!process.env.DEBUG_AGENT_TOKEN,
-            sessions: available() && tokenOk(req) ? sessions.list() : [],
+            sessions: available(req) && tokenOk(req) ? sessions.list() : [],
         });
     });
 
@@ -116,6 +134,14 @@ function attachDebugRoutes(app, { limiter } = {}) {
         const session = withSession(req, res);
         if (!session) return;
         res.json({ success: true, ...sessions.cancel(session) });
+    });
+
+    // Merge the session's branch into the deploy branch, i.e. put it live.
+    app.post('/debug/session/:id/publish', limit, guard, async (req, res) => {
+        const session = withSession(req, res);
+        if (!session) return;
+        const result = await sessions.publish(session);
+        res.status(result.ok ? 200 : 409).json({ success: result.ok, ...result, session: sessions.publicState(session) });
     });
 
     app.post('/debug/session/:id/end', guard, async (req, res) => {

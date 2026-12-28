@@ -1,7 +1,7 @@
 # Debug / bug-fix mode — the hand-off skill
 
 Voice mode can hand a problem with **the app itself** to a coding agent running on
-the server, which works on this repository and pushes a fix while the user is
+the server, which works on this repository and prepares a fix while the user is
 still standing at the whiteboard. This document is the contract between the two
 halves: what the voice assistant must hand over, what the coding agent may do,
 and how a fix gets back onto the running page.
@@ -58,6 +58,7 @@ coding agent → notify_user / finish → system note into the Live session → 
 - Messages sent while the agent is mid-turn are queued and picked up at the end
   of it — the user can keep talking, interrupt, and correct.
 - `debug_status` reports branch, status, changed files, commits and last summary.
+- `publish_debug_fix` puts a finished fix live, only on the user's clear yes.
 - `end_debug_session` commits and pushes anything outstanding and returns the
   assistant to normal whiteboard duties.
 
@@ -68,7 +69,7 @@ the capture.
 ## What the coding agent can do
 
 `debug/agent.js` runs a tool loop on Claude (`DEBUG_AGENT_MODEL`, default
-`claude-sonnet-5`) with a deliberately small tool set, all of it going through
+`claude-sonnet-5-6`) with a deliberately small tool set, all of it going through
 the sandbox in `debug/workspace.js`:
 
 `list_files` · `read_file` · `search_code` · `write_file` · `edit_file` ·
@@ -93,18 +94,20 @@ Constraints that are enforced in code, not in the prompt:
 
 ## How a fix reaches the running page
 
-The deployment box already runs `watch-branch.sh` (follow the most recently
-updated remote branch, pull it) alongside `npm run dev` (webpack `--watch` +
-nodemon). So:
+Only `main` is live. The agent works in a git worktree of its own
+(`.debug-sessions/worktree`), so nothing it does shows on the site until the user
+publishes it:
 
-1. the agent edits `src/`, runs `npm run build` and `npm test`;
-2. `commit_and_push` pushes `debug/<slug>-<stamp>` to origin;
-3. the watcher sees that branch as the newest and pulls it (it is already the
-   checked-out branch on the box, so this is a fast-forward no-op);
-4. `server.js` rebuilds the bundle at startup if it is stale, so a deployment
-   without webpack `--watch` still serves the new code;
-5. the panel shows a **Reload** button when the fix touched `src/` or `public/`,
-   and the assistant says so out loud.
+1. the agent edits, runs `npm run build` and `npm test`, and `commit_and_push`
+   saves the work on `debug/<slug>-<stamp>`;
+2. the user says yes to the assistant (`publish_debug_fix`) or presses
+   **Publish** in the panel. The agent has no tool for this;
+3. `workspace.publish()` merges the current `main` into the branch, runs the
+   tests and the build again, and fast-forwards `main` on GitHub;
+4. `watch-branch.sh` pulls `main` into the live checkout within 15 seconds and
+   installs packages if the lockfile changed; webpack and nodemon serve it;
+5. the panel then shows a **Reload** button when the fix touched `src/` or
+   `public/`, and the assistant says so out loud.
 
 The two ways this loop has actually broken, both now guarded:
 
@@ -116,12 +119,9 @@ The two ways this loop has actually broken, both now guarded:
   not restart on `src/` changes, by design). After a build the bundle's mtime is
   stamped, because webpack does not rewrite a file whose content is unchanged
   and the old mtime would read as stale forever.
-- **A dead watcher.** `watch-branch.sh` ran under `set -e`, so the first
-  `git pull --ff-only` that refused — a branch with local commits the remote did
-  not have — exited the script. Nothing pulled after that, silently. It now logs
-  and keeps polling, warns once per distinct condition instead of every 5s, and
-  when the local commits already exist on the branch it is being asked to follow
-  it moves to that branch instead of sitting stuck.
+- **A dead watcher.** `watch-branch.sh` ran under `set -e`, so the first git
+  command that failed exited the script, and nothing was deployed after that. It
+  now logs, warns once per distinct condition, and keeps polling.
 
 Two more things exist purely to survive the reload loop:
 
@@ -130,8 +130,8 @@ Two more things exist purely to survive the reload loop:
   drops the live voice session.
 - Sessions are persisted to `.debug-sessions/` and the browser re-attaches by id:
   `src/voice.js` reconnects the WebSocket with backoff and sends `debug_attach`,
-  and the panel's SSE stream reconnects on its own. A restart the agent caused by
-  pushing its own fix is therefore a blip, not the end of the conversation.
+  and the panel's SSE stream reconnects on its own. A restart caused by publishing
+  a fix is therefore a blip, not the end of the conversation.
 
 ## Working without voice
 
@@ -146,6 +146,7 @@ GET    /debug/session/:id              # state + events since ?since=
 GET    /debug/session/:id/events       # SSE stream of agent activity
 POST   /debug/session/:id/message      # { text }
 POST   /debug/session/:id/cancel       # stop after the current step
+POST   /debug/session/:id/publish      # test, build, merge into main
 POST   /debug/session/:id/end          # { push } commit, push, close
 DELETE /debug/session/:id              # forget it (the git branch is kept)
 ```
@@ -157,12 +158,10 @@ The panel's text box and its session picker use exactly these.
 Sessions are listed in the panel the way boards are — newest first, live status,
 click to switch, ✕ to forget. Two rules keep that list honest:
 
-- A new session branches from the base its **predecessor** started from, not from
-  whatever happens to be checked out. Without this, a second session opened while
-  the first still had unpushed commits would branch on top of them, carry them
-  under its own name, and leave the first branch stranded at its base.
-- Before leaving a branch behind, anything unpushed on it is pushed. Work the
-  agent committed is never left only on the deployment's disk.
+- A new session branches from `origin/main`, never from whatever happens to be
+  checked out in the worktree.
+- Before the worktree moves to another branch, anything uncommitted or unpushed in
+  it goes onto the branch it belongs to. One session works at a time.
 
 Switching session in the picker also re-points the live voice assistant at it
 (`debug_attach`), so the panel and the conversation never disagree about which
@@ -175,16 +174,17 @@ repository the site runs from.
 
 ```bash
 DEBUG_AGENT_ENABLED=1          # required — the master switch
+DEBUG_AGENT_USERS=...          # required — e-mail addresses allowed to use it
 ANTHROPIC_API_KEY=...          # the coding agent's model
 DEBUG_AGENT_TOKEN=...          # optional shared secret, sent as X-Debug-Token
-DEBUG_AGENT_MODEL=claude-sonnet-5
+DEBUG_AGENT_MODEL=claude-sonnet-5-6
 DEBUG_AGENT_GIT_NAME=...       # identity on the agent's commits
 DEBUG_AGENT_GIT_EMAIL=...
 ```
 
 The server also needs push rights for `origin` (the same credentials the git
 watcher already uses). When the feature is off, the voice assistant is not given
-the debug tools at all and `/debug/*` answers 503 with the reason.
+the debug tools at all and `/debug/*` refuses with the reason.
 
 Note on `DEBUG_AGENT_TOKEN`: it guards the HTTP API only. The voice path runs
 inside the server and is unaffected, but the browser panel has no way to know the

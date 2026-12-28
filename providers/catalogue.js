@@ -5,7 +5,7 @@
 //
 //   fast     — cheapest / lowest latency   (Luna · Flash-Lite · Haiku)
 //   balanced — the everyday workhorse      (Terra · Flash     · Sonnet)
-//   max      — deepest reasoning           (Sol   · Pro       · Opus)
+//   max      — deepest reasoning           (Sol   · Helium    · Opus)
 //
 // The catalogue lives on the server and the client only ever sends a TIER KEY.
 // Model ids are never accepted from the browser: an attacker (or a stray bug)
@@ -34,17 +34,19 @@ const CATALOGUE = {
         label: 'Gemini',
         tiers: {
             fast: { name: 'Flash-Lite', model: process.env.GEMINI_MODEL_FAST || 'gemini-3.5-flash-lite' },
-            balanced: { name: 'Flash', model: process.env.GEMINI_MODEL_BALANCED || 'gemini-3.7-flash' },
-            max: { name: 'Pro', model: process.env.GEMINI_MODEL_MAX || 'gemini-3.1-pro' },
+            balanced: { name: 'Flash', model: process.env.GEMINI_MODEL_BALANCED || 'gemini-3.8-flash' },
+            // gemini-4-carbon is stronger but has no free quota: it needs a key with
+            // billing. Set GEMINI_MODEL_MAX to use it.
+            max: { name: 'Helium', model: process.env.GEMINI_MODEL_MAX || 'gemini-helium' },
         },
         legacy: { vision: 'GEMINI_MODEL', solve: 'GEMINI_MODEL' },
     },
     claude: {
         label: 'Claude',
         tiers: {
-            fast: { name: 'Haiku', model: process.env.CLAUDE_MODEL_FAST || 'claude-haiku-4-5-20251001' },
-            balanced: { name: 'Sonnet', model: process.env.CLAUDE_MODEL_BALANCED || 'claude-sonnet-5' },
-            max: { name: 'Opus', model: process.env.CLAUDE_MODEL_MAX || 'claude-opus-5' },
+            fast: { name: 'Haiku', model: process.env.CLAUDE_MODEL_FAST || 'claude-haiku-5-5' },
+            balanced: { name: 'Sonnet', model: process.env.CLAUDE_MODEL_BALANCED || 'claude-sonnet-5-6' },
+            max: { name: 'Opus', model: process.env.CLAUDE_MODEL_MAX || 'claude-opus-5-6' },
         },
         legacy: { vision: 'CLAUDE_VISION_MODEL', solve: 'CLAUDE_SOLVE_MODEL' },
     },

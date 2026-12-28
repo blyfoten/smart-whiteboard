@@ -302,7 +302,11 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const { attachVoiceServer } = require('./voice-server');
-const HOST = process.env.HOST || '0.0.0.0';
+// The app has no login of its own: the reverse proxy in front of it does that. So
+// listen on this machine only unless told otherwise — binding every interface
+// lets anyone on the network walk around the sign-in. Set HOST to the address the
+// proxy reaches (e.g. the Docker bridge gateway) when it runs in a container.
+const HOST = process.env.HOST || '127.0.0.1';
 const CERT_DIR = process.env.CERT_DIR || '/etc/letsencrypt/live/cfor2.asuscomm.com';
 
 function startServer(port) {
@@ -325,6 +329,11 @@ function startServer(port) {
             if (err.code === 'EADDRINUSE') {
                 console.log(`Port ${port} is already in use, trying port ${port + 1}...`);
                 startServer(port + 1);
+            } else if (err.code === 'EADDRNOTAVAIL') {
+                // At boot this can start before Docker has created its bridge.
+                // Exiting would leave nodemon waiting for a file change.
+                console.warn(`${HOST} is not available yet, retrying in 5s...`);
+                setTimeout(() => startServer(port), 5000);
             } else {
                 console.error('Error starting server:', err);
             }

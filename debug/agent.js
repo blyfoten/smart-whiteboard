@@ -3,9 +3,9 @@
 // A small, self-contained tool loop on top of the Anthropic SDK (already a
 // dependency for the Claude provider). It sees the repository through
 // debug/workspace.js — read, search, write, edit, run the repo's own npm tasks,
-// commit and push to the session's feature branch. That push is what makes the
-// change live: the box runs watch-branch.sh (follow the newest remote branch) +
-// webpack --watch / nodemon, so a pushed commit is pulled, rebuilt and served.
+// commit and push to the session's feature branch. It works in a git worktree of
+// its own, and pushing does not deploy: only main is live, and a fix gets there
+// when the USER publishes it (sessions.publish). The agent has no tool for that.
 //
 // The agent never gets a shell: every command is one of a fixed set of npm/git
 // tasks in the workspace module.
@@ -26,9 +26,10 @@ const client = Anthropic && apiKey ? new Anthropic({ apiKey }) : null;
 
 // Sonnet is the default: strong enough to fix real bugs, cheap enough to leave
 // running behind a voice conversation. Override per deployment.
-const MODEL = process.env.DEBUG_AGENT_MODEL || 'claude-sonnet-5';
+const MODEL = process.env.DEBUG_AGENT_MODEL || 'claude-sonnet-5-6';
 const MAX_STEPS = Number(process.env.DEBUG_AGENT_MAX_STEPS) || 40;
-const MAX_TOKENS = Number(process.env.DEBUG_AGENT_MAX_TOKENS) || 8000;
+const EFFORT = process.env.DEBUG_AGENT_EFFORT || 'medium';
+const MAX_TOKENS = Number(process.env.DEBUG_AGENT_MAX_TOKENS) || 32000; // includes thinking, which is always on
 
 function isConfigured() {
     return !!client;
@@ -60,19 +61,19 @@ function projectBrief() {
 }
 
 function systemPrompt(session) {
-    return `You are the backend coding agent for the Smart Whiteboard app. You have been handed a bug report by the app's voice assistant, and you work directly in the running deployment's git repository.
+    return `You are the backend coding agent for the Smart Whiteboard app. You have been handed a bug report by the app's voice assistant, and you work in its git repository.
 
 YOUR BRANCH: ${session.branch} (created for this session from ${session.baseBranch}). Everything you do belongs on it — never switch branches.
 
 HOW YOUR WORK REACHES THE USER
-The box that serves the app runs a git watcher that follows the most recently updated remote branch, plus webpack --watch and nodemon. So: commit and push, and the running site picks the change up within seconds. Nothing ships until you call commit_and_push — an edit alone changes only the working tree.
-IMPORTANT: the browser loads public/dist/bundle.js, which webpack builds from src/. After changing anything under src/, run the build task before you commit so a deployment without a watcher still serves the fix.
+You work in a separate git worktree, not in the files the site is served from. commit_and_push saves your work on your branch; it does NOT change the running site. The user decides whether to publish it, and publishing re-runs the tests and the build. So never say that a fix is live, and never ask the user to reload to see it.
+IMPORTANT: the browser loads public/dist/bundle.js, which webpack builds from src/. After changing anything under src/, run the build task before you commit, to prove that it still builds.
 
 HOW TO WORK
 1. REPRODUCE FROM EVIDENCE. Read the bug report, the console errors and the app state before touching code. Then find the responsible code with search_code and read_file. Do not guess at a fix from the description alone.
 2. STATE THE CAUSE. Before editing, be able to name the actual defect — the line or the missing case. If the evidence does not support one, say so and ask the user (through notify_user) for the one thing that would settle it.
 3. FIX MINIMALLY. Change what is broken, in the style of the surrounding code. No refactors, no drive-by cleanups, no new dependencies unless the fix genuinely needs one.
-4. VERIFY. Run the test task (plain-node checks under test/) and the build task. A build error means the bundle is broken for everyone — never push one.
+4. VERIFY. Run the test task (plain-node checks under test/) and the build task. Never push a branch that does not pass both.
 5. SHIP. commit_and_push with a Conventional Commits message (fix: / feat: / refactor:), then finish with a short summary. Say plainly if you pushed something you could not verify.
 6. TALK BACK. The user is in a live voice conversation and hears what you send with notify_user. Use it when you start on something slow, when you learn what the cause is, and when you need a decision — one short sentence, no code, no filenames unless they matter.
 
@@ -162,7 +163,7 @@ const TOOLS = [
     },
     {
         name: 'commit_and_push',
-        description: 'Commit every change in the working tree and push the session branch to origin. This is what deploys the fix. Use a Conventional Commits message ("fix: ...").',
+        description: 'Commit every change in the working tree and push the session branch to origin. This saves the fix for the user to publish; it does not deploy it. Use a Conventional Commits message ("fix: ...").',
         input_schema: {
             type: 'object',
             properties: { message: { type: 'string' } },
@@ -186,7 +187,7 @@ const TOOLS = [
             properties: {
                 summary: { type: 'string', description: 'What you did or found, in one or two spoken sentences.' },
                 pushed: { type: 'boolean', description: 'True if you committed and pushed a change.' },
-                needsReload: { type: 'boolean', description: 'True if the fix touched src/ or public/ and the user must reload the page to see it.' },
+                needsReload: { type: 'boolean', description: 'True if the fix touched src/ or public/ and the user must reload the page once it is published.' },
                 needsUser: { type: 'boolean', description: 'True if you stopped because you need something from the user.' },
             },
             required: ['summary'],
@@ -240,7 +241,7 @@ async function executeTool(name, input, session) {
             const pushed = await workspace.push(session.branch);
             return {
                 content: pushed.ok
-                    ? `Committed ${commit.commit} (${commit.files.length} file(s)) and pushed ${session.branch}. The deployment will pick it up.`
+                    ? `Committed ${commit.commit} (${commit.files.length} file(s)) and pushed ${session.branch}. It is ready for the user to publish.`
                     : `Committed ${commit.commit}, but the push FAILED: ${pushed.message}`,
                 meta: { pushed: pushed.ok, commit: commit.commit, files: commit.files },
             };
@@ -255,15 +256,25 @@ async function executeTool(name, input, session) {
 // Keep the transcript from growing without bound across a long session: the
 // first message (the bug report, with its screenshot) always stays, plus the
 // most recent slice of the conversation.
-function trimMessages(messages, keep = 60) {
-    if (messages.length <= keep) return messages;
+//
+// Thinking blocks are signed against the exact history before them, and the API
+// rejects them when that history changes. So trimming happens rarely and in one
+// big cut rather than one message at a time, and a cut removes every thinking
+// block that is left.
+function trimMessages(messages, { max = 240, keep = 80 } = {}) {
+    if (messages.length <= max) return messages;
     const head = messages.slice(0, 1);
     let tail = messages.slice(messages.length - keep);
     // Roles must alternate, and a tool_result must not be orphaned from the
     // tool_use turn that produced it — so the tail has to start on an assistant
     // message, right after the (user) briefing that head keeps.
     while (tail.length && tail[0].role !== 'assistant') tail = tail.slice(1);
-    return head.concat(tail);
+    const withoutThinking = tail
+        .map((m) => (m.role === 'assistant' && Array.isArray(m.content)
+            ? { ...m, content: m.content.filter((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking') }
+            : m))
+        .filter((m) => !Array.isArray(m.content) || m.content.length);
+    return head.concat(withoutThinking);
 }
 
 // Run one agent turn to completion (until it calls finish, runs out of steps, or
@@ -279,6 +290,10 @@ async function runTurn(session, onEvent, options = {}) {
     };
     const cancelled = () => options.isCancelled && options.isCancelled();
 
+    // Rendered once per session and stored with it: the API ties the model's
+    // thinking to the system prompt too, and this one embeds docs that can change.
+    if (!session.systemPrompt) session.systemPrompt = systemPrompt(session);
+
     let result = { summary: '', pushed: false, needsReload: false, needsUser: false, steps: 0 };
 
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -292,16 +307,24 @@ async function runTurn(session, onEvent, options = {}) {
         let response;
         try {
             session.messages = trimMessages(session.messages);
-            response = await client.messages.create({
+            response = await client.messages.stream({
                 model: MODEL,
                 max_tokens: MAX_TOKENS,
-                system: systemPrompt(session),
+                output_config: { effort: EFFORT },
+                cache_control: { type: 'ephemeral' },
+                system: session.systemPrompt,
                 tools: TOOLS,
                 messages: session.messages,
-            });
+            }).finalMessage();
         } catch (e) {
             // Thrown, not emitted: the session emits one error event for the turn.
             throw new Error(`Coding agent request failed: ${(e && e.message) || String(e)}`);
+        }
+
+        // A cut-off or declined reply can hold half a tool call: run none of it.
+        if (response.stop_reason === 'refusal') throw new Error('The coding agent model declined this request.');
+        if (response.stop_reason === 'max_tokens') {
+            throw new Error('The coding agent ran out of room in one step. Tell it to work in smaller steps.');
         }
 
         session.messages.push({ role: 'assistant', content: response.content });

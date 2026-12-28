@@ -66,9 +66,7 @@ function stamp(date) {
     return `${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
-// The branch the coding agent works on. Prefixed so the git watcher on the box
-// (watch-branch.sh, which follows the most recently updated remote branch) shows
-// clearly what it switched to.
+// The branch the coding agent works on, prefixed so its work is easy to tell apart.
 function branchNameFor(report, date, prefix = 'debug') {
     return `${prefix}/${slugify(report && report.title)}-${stamp(date)}`;
 }

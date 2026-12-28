@@ -2,7 +2,7 @@
 // model, and constraint solver. No test framework.
 // Run: node test/cad-core.test.mjs
 import assert from 'node:assert';
-import { evaluateExpression } from '../src/cad/expr.js';
+import { evaluateExpression, isLiteral } from '../src/cad/expr.js';
 import { Sketch } from '../src/cad/sketch.js';
 import { solveSketch } from '../src/cad/solver.js';
 
@@ -315,6 +315,120 @@ check('solver: pointOnLine pulls a point onto the line', () => {
   const res = solveSketch(s);
   assert.ok(res.ok, `residual ${res.maxResidual}`);
   near(p.x, p.y, 0.1); // on the y = x line
+});
+
+// ---- units & scale ----
+
+// An axis-aligned rectangle the way a drawn one arrives: top, right, bottom, left.
+function makeRect(w, h) {
+  const s = new Sketch();
+  const { lines } = s.addChain([{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }], true);
+  ['horizontal', 'vertical', 'horizontal', 'vertical'].forEach((type, i) => s.addConstraint({ type, line: lines[i].id }));
+  return { s, lines };
+}
+
+check('expr: lengths with units and Swedish number formats', () => {
+  for (const [src, mm] of [
+    ['3500', 3500], ['3,5 m', 3500], ['3.5m', 3500], ['350 cm', 3500], ['350cm', 3500], ['35 dm', 3500],
+    ['3500 mm', 3500], ['3 500', 3500], ['3 500.5', 3500.5], ['3\u00a0500 mm', 3500], ['45°', 45], ['0,5 m', 500],
+  ]) {
+    near(evaluateExpression(src), mm);
+    assert.ok(isLiteral(src), `${src} is a plain value`);
+  }
+  near(evaluateExpression('3,5 m + 20 cm'), 3700);
+  near(evaluateExpression('(3,5 m + w) / 2', { w: 500 }), 2000);
+  assert.ok(!isLiteral('w / 2') && !isLiteral('3 m + 1'));
+});
+
+check('expr: the comma still separates function arguments', () => {
+  near(evaluateExpression('max(3, 7)'), 7);
+  near(evaluateExpression('max(3,7)'), 7);
+  near(evaluateExpression('max((1 + 1), 1)'), 2);
+  near(evaluateExpression('max(3.5 m, w) + 1,5 cm', { w: 10 }), 3515);
+  assert.throws(() => evaluateExpression('3,5,2'));
+  assert.throws(() => evaluateExpression('3 5'));
+});
+
+check('expr: a parameter may be called m', () => {
+  near(evaluateExpression('2 * m', { m: 4 }), 8);
+  near(evaluateExpression('m', { m: 4 }), 4);
+});
+
+check('scale: the drawing becomes millimetres without changing shape', () => {
+  const { s, lines } = makeRect(200, 100);
+  const circle = s.addCircle(50, 50, 10);
+  s.addConstraint({ type: 'fix', point: lines[0].p1, x: 0, y: 0 });
+  s.addConstraint({ type: 'distance', p1: lines[1].p1, p2: lines[1].p2, expr: '100' });
+  s.setParam('w', '10');
+  s.addConstraint({ type: 'radius', circle: circle.id, expr: 'w' });
+  assert.ok(s.setScale(4000 / 200));
+  near(s.lineLength(lines[0]), 4000);
+  near(s.lineLength(lines[1]), 2000);
+  const res = solveSketch(s);
+  assert.ok(res.ok, `residual ${res.maxResidual}`);
+  near(s.lineLength(lines[1]), 2000, 0.05); // dimensions from before units came along
+  near(circle.r, 200, 0.05);
+  assert.equal(s.setScale(3), false, 'the scale is set once');
+  near(Sketch.fromJSON(JSON.parse(JSON.stringify(s.toJSON()))).mmPerPx, 20);
+});
+
+check('scale: a sketch saved before units loads without one', () => {
+  const { s } = makeRect(200, 100);
+  const old = s.toJSON();
+  delete old.mmPerPx;
+  assert.equal(Sketch.fromJSON(old).mmPerPx, null);
+});
+
+check('solver: a house and a screw both solve', () => {
+  for (const mmPerPx of [0.02, 60]) {
+    const { s, lines } = makeRect(200, 100);
+    s.setScale(mmPerPx);
+    const [w, h] = [260 * mmPerPx, 90 * mmPerPx];
+    s.addConstraint({ type: 'distance', p1: lines[0].p1, p2: lines[0].p2, expr: String(w) });
+    s.addConstraint({ type: 'distance', p1: lines[1].p1, p2: lines[1].p2, expr: String(h) });
+    const res = solveSketch(s);
+    assert.ok(res.ok, `residual ${res.maxResidual}`);
+    near(s.lineLength(lines[0]), w, w * 1e-4);
+    near(s.lineLength(lines[1]), h, h * 1e-4);
+  }
+});
+
+// ---- degrees of freedom ----
+
+check('dof: redundant constraints do not hide a freedom', () => {
+  const { s, lines } = makeRect(200, 100);
+  assert.equal(s.degreesOfFreedom(), 4); // position, width, height
+  s.addConstraint({ type: 'distance', p1: lines[0].p1, p2: lines[0].p2, expr: '200' });
+  assert.equal(s.degreesOfFreedom(), 3);
+  s.addConstraint({ type: 'parallel', a: lines[0].id, b: lines[2].id });
+  s.addConstraint({ type: 'perpendicular', a: lines[0].id, b: lines[1].id });
+  assert.equal(s.degreesOfFreedom(), 3, 'two constraints that say nothing new');
+  s.addConstraint({ type: 'distance', p1: lines[1].p1, p2: lines[1].p2, expr: '100' });
+  s.addConstraint({ type: 'fix', point: lines[0].p1, x: 0, y: 0 });
+  assert.equal(s.degreesOfFreedom(), 0);
+});
+
+check('solver: 80 connected lines solve fast enough to drag', () => {
+  const s = new Sketch();
+  let prev = null;
+  for (let i = 0; i < 20; i++) {
+    const x = (i % 5) * 150;
+    const y = Math.floor(i / 5) * 150;
+    const { lines } = s.addChain([{ x, y }, { x: x + 100, y }, { x: x + 100, y: y + 80 }, { x, y: y + 80 }], true);
+    ['horizontal', 'vertical', 'horizontal', 'vertical'].forEach((type, k) => s.addConstraint({ type, line: lines[k].id }));
+    if (prev) s.addConstraint({ type: 'equal', a: prev.id, b: lines[0].id });
+    prev = lines[0];
+  }
+  const p = s.points[2];
+  const times = [];
+  for (let k = 0; k < 20; k++) {
+    const t = performance.now();
+    const res = solveSketch(s, { pins: new Map([[p.id, { x: p.x + 3, y: p.y + 2 }]]) });
+    times.push(performance.now() - t);
+    assert.ok(res.ok, `residual ${res.maxResidual}`);
+  }
+  const median = times.sort((a, b) => a - b)[10];
+  assert.ok(median < 100, `${median.toFixed(1)} ms per drag step`); // ~7 ms here; 330 ms before
 });
 
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

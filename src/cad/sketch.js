@@ -24,7 +24,14 @@
 //   { type: 'radius',        circle, expr }    (dimension)
 //   { type: 'angle',         a, b, expr }      (dimension, degrees between lines)
 
-import { evaluateExpression } from './expr.js';
+// Units: coordinates, radii and lengths are millimetres once the sketch has a
+// scale (`mmPerPx`, millimetres per board pixel). Freehand geometry has no real
+// size, so a new sketch starts without one, in board pixels, and the first length
+// dimension sets it: "this line is 3500" fixes how big everything else is. Boards
+// saved before sketches had units load the same way.
+
+import { evaluateExpression, isLiteral } from './expr.js';
+import { countFreedoms } from './solver.js';
 
 export const DIMENSION_TYPES = ['distance', 'radius', 'angle'];
 
@@ -90,18 +97,13 @@ function rayIntersect(p1, d1, p2, d2) {
   return { x: p1.x + t * d1.x, y: p1.y + t * d1.y };
 }
 
-// How many scalar equations each constraint contributes (for the DOF estimate).
-const EQUATION_COUNT = {
-  horizontal: 1, vertical: 1, parallel: 1, perpendicular: 1, equal: 1,
-  pointOnLine: 1, distance: 1, radius: 1, angle: 1, fix: 2,
-};
-
 export class Sketch {
   constructor() {
     this.points = [];       // { id, x, y }
     this.entities = [];     // { id, type:'line', p1, p2 } | { id, type:'circle', c, r }
     this.constraints = [];  // see table above
     this.params = [];       // { name, expr } — ordered, later ones may use earlier
+    this.mmPerPx = null;    // null: no real size yet, coordinates are board pixels
     this._nextId = 1;
   }
 
@@ -198,6 +200,7 @@ export class Sketch {
     const ent = this.entity(id);
     if (!ent) return;
     this.entities = this.entities.filter((e) => e.id !== id);
+    if (!this.entities.length) this.mmPerPx = null; // nothing left that has a size
     this.constraints = this.constraints.filter((c) => !this._refsEntity(c, ent));
     const used = new Set();
     this.entities.forEach((e) => this._entityPointIds(e).forEach((pid) => used.add(pid)));
@@ -320,6 +323,30 @@ export class Sketch {
     return { lines: newLines, points: newPoints, caps, closed };
   }
 
+  // --- scale ---
+
+  // Give a sketch without a scale its real size. Nothing moves on the board:
+  // coordinates go from pixels to millimetres. Length dimensions from before
+  // sketches had units were in pixels, so they are converted along with them.
+  setScale(mmPerPx) {
+    if (this.mmPerPx || !(mmPerPx > 0) || !Number.isFinite(mmPerPx)) return false;
+    this.points.forEach((p) => { p.x *= mmPerPx; p.y *= mmPerPx; });
+    this.radiused().forEach((e) => { e.r *= mmPerPx; });
+    const factor = Number(mmPerPx.toPrecision(9));
+    this.constraints.forEach((c) => {
+      if (c.type === 'fix') {
+        c.x *= mmPerPx;
+        c.y *= mmPerPx;
+      } else if (c.type === 'distance' || c.type === 'radius') {
+        c.expr = isLiteral(c.expr)
+          ? String(Number((evaluateExpression(c.expr) * mmPerPx).toFixed(3)))
+          : `(${c.expr}) * ${factor}`; // keeps the link to its parameters
+      }
+    });
+    this.mmPerPx = mmPerPx;
+    return true;
+  }
+
   // --- parameters ---
 
   setParam(name, expr) {
@@ -347,8 +374,8 @@ export class Sketch {
   }
 
   // Evaluate a dimension expression against the current parameter scope.
-  evalDim(expr) {
-    return evaluateExpression(expr, this.paramScope());
+  evalDim(expr, scope = this.paramScope()) {
+    return evaluateExpression(expr, scope);
   }
 
   // --- queries ---
@@ -359,14 +386,10 @@ export class Sketch {
     return a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
   }
 
-  // Degrees of freedom left: 2 per point + 1 per circle radius, minus the
-  // equations the constraints contribute. Negative means over-constrained
-  // (redundant/conflicting) — the solver's residual tells which.
+  // Degrees of freedom left (see countFreedoms). Never negative: whether the
+  // constraints contradict each other is the solver's residual to tell.
   degreesOfFreedom() {
-    const vars = this.points.length * 2 + this.radiused().length;
-    let eqs = 0;
-    for (const c of this.constraints) eqs += EQUATION_COUNT[c.type] || 0;
-    return vars - eqs;
+    return countFreedoms(this);
   }
 
   isEmpty() {
@@ -381,6 +404,7 @@ export class Sketch {
       entities: this.entities.map((e) => ({ ...e })),
       constraints: this.constraints.map((c) => ({ ...c })),
       params: this.params.map((p) => ({ ...p })),
+      mmPerPx: this.mmPerPx,
       nextId: this._nextId,
     };
   }
@@ -392,6 +416,7 @@ export class Sketch {
     s.entities = (data.entities || []).map((e) => ({ ...e }));
     s.constraints = (data.constraints || []).map((c) => ({ ...c }));
     s.params = (data.params || []).map((p) => ({ ...p }));
+    s.mmPerPx = data.mmPerPx > 0 && Number.isFinite(data.mmPerPx) ? data.mmPerPx : null;
     s._nextId = data.nextId || 1;
     return s;
   }

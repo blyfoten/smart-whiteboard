@@ -14,6 +14,16 @@ const { execFile } = require('child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+// The agent edits a git worktree of its own, never the checkout the site is
+// served from: webpack --watch and nodemon would put every half-finished edit in
+// front of users. It sits under the repo so Node finds the installed packages by
+// walking up, and under .debug-sessions/ so git and nodemon both ignore it.
+const WORKTREE = path.join(REPO_ROOT, '.debug-sessions', 'worktree');
+const DEPLOY_BRANCH = process.env.DEPLOY_BRANCH || 'main';
+
+// Where files are read and commands run. REPO_ROOT until openWorktree() is called.
+let root = REPO_ROOT;
+
 // Never readable or writable by the agent: credentials, git internals, build
 // output and installed packages. `.env.example` stays readable on purpose.
 const DENIED = [
@@ -44,16 +54,16 @@ function resolveInRepo(relPath) {
     if (path.isAbsolute(cleaned)) {
         // Absolute paths are accepted only when they point inside the repo.
         const abs = path.resolve(cleaned);
-        if (abs !== REPO_ROOT && !abs.startsWith(REPO_ROOT + path.sep)) {
+        if (abs !== root && !abs.startsWith(root + path.sep)) {
             throw new WorkspaceError(`Path is outside the repository: ${relPath}`);
         }
-        return resolveInRepo(path.relative(REPO_ROOT, abs) || '.');
+        return resolveInRepo(path.relative(root, abs) || '.');
     }
-    const abs = path.resolve(REPO_ROOT, cleaned);
-    if (abs !== REPO_ROOT && !abs.startsWith(REPO_ROOT + path.sep)) {
+    const abs = path.resolve(root, cleaned);
+    if (abs !== root && !abs.startsWith(root + path.sep)) {
         throw new WorkspaceError(`Path escapes the repository: ${relPath}`);
     }
-    const rel = path.relative(REPO_ROOT, abs).split(path.sep).join('/');
+    const rel = path.relative(root, abs).split(path.sep).join('/');
     if (rel && DENIED.some((re) => re.test(rel))) {
         throw new WorkspaceError(`Path is off limits to the debug agent: ${rel}`);
     }
@@ -237,7 +247,7 @@ function run(cmd, args, { timeout = 60000, env } = {}) {
         execFile(
             cmd,
             args,
-            { cwd: REPO_ROOT, timeout, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...(env || {}) } },
+            { cwd: root, timeout, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...(env || {}) } },
             (error, stdout, stderr) => {
                 resolve({
                     ok: !error,
@@ -281,15 +291,40 @@ async function isDirty() {
     return !!(await gitText(['status', '--porcelain']));
 }
 
+// Point the agent at its own worktree, creating it on first use.
+async function openWorktree() {
+    if (root === WORKTREE) return WORKTREE;
+    if (!fs.existsSync(path.join(WORKTREE, '.git'))) {
+        await git(['worktree', 'prune']);
+        const res = await git(['worktree', 'add', '--detach', WORKTREE, `origin/${DEPLOY_BRANCH}`]);
+        if (!res.ok) throw new WorkspaceError(`Could not create the agent's worktree: ${res.stderr || res.error}`);
+    }
+    root = WORKTREE;
+    return WORKTREE;
+}
+
+// Anything that moves HEAD, commits or pushes must happen in the worktree.
+function requireWorktree() {
+    if (root !== WORKTREE) throw new WorkspaceError('Refusing to change the live checkout.');
+}
+
+const fetchDeployBranch = () => git(['fetch', '--quiet', 'origin', DEPLOY_BRANCH]);
+
 // Create (or switch to) a branch. `from` pins the starting point — without it
 // git branches from whatever is checked out, so a second debug session would
 // inherit the first session's commits instead of starting clean.
 async function createBranch(name, from) {
-    const res = await git(from ? ['checkout', '-b', name, from] : ['checkout', '-b', name]);
+    requireWorktree();
+    if ((await currentBranch()) === name) return name;
+    const res = await git(['checkout', '--no-track', '-b', name, ...(from ? [from] : [])]);
     if (!res.ok) {
         // Already exists (e.g. a resumed session) — just switch to it.
         const sw = await git(['checkout', name]);
-        if (!sw.ok) throw new WorkspaceError(`Could not create or switch to branch ${name}: ${res.stderr || res.error}`);
+        if (!sw.ok) {
+            throw new WorkspaceError(
+                `Could not create or switch to branch ${name}: ${sw.stderr || res.stderr || sw.error}`
+            );
+        }
     }
     return name;
 }
@@ -329,12 +364,11 @@ async function diff({ staged = false, stat = false } = {}) {
 const COMMIT_NAME = process.env.DEBUG_AGENT_GIT_NAME || 'Whiteboard Debug Agent';
 const COMMIT_EMAIL = process.env.DEBUG_AGENT_GIT_EMAIL || 'debug-agent@smart-whiteboard.local';
 
-// watch-branch.sh polls this same working directory and can `checkout` between
-// an agent turn's steps. lockWorkspace() (held for the whole turn) is the main
-// guard; this is the backstop for the sliver it doesn't cover — commitAll/push
-// refuse to act if HEAD has drifted off the branch the caller expects, instead
-// of silently committing or pushing the wrong branch's work.
+// Sessions share one worktree, so commitAll/push refuse to act if HEAD is not on
+// the branch the caller expects, instead of silently committing or pushing
+// another session's work.
 async function commitAll(message, expectedBranch) {
+    requireWorktree();
     const msg = String(message || '').trim();
     if (!msg) throw new WorkspaceError('A commit message is required.');
     if (expectedBranch) {
@@ -363,6 +397,7 @@ async function commitAll(message, expectedBranch) {
 // Push with the same backoff the repo's other network steps use — a transient
 // DNS/TLS hiccup should not fail a fix that is already committed.
 async function push(branch, { attempts = 4 } = {}) {
+    requireWorktree();
     const on = await currentBranch();
     if (on !== branch) {
         return {
@@ -386,26 +421,43 @@ async function push(branch, { attempts = 4 } = {}) {
     return { ok: false, branch, message: (last && (last.stderr || last.error)) || 'push failed' };
 }
 
-// A debug session holds this lock for the whole time it owns the shared
-// working directory (session creation through the end of each turn), so
-// watch-branch.sh knows to leave the checkout alone. Best-effort: if the
-// write fails, commitAll/push's branch checks above are still there to catch
-// the fallout instead of silently mis-committing.
-const LOCK_PATH = path.join(REPO_ROOT, '.debug-sessions', '.workspace-lock');
+// Put a finished branch live: bring it up to date with the deploy branch, prove
+// that the combination still passes the tests and builds, then fast-forward the
+// deploy branch to it. The push is refused by git if the deploy branch moved in
+// the meantime, so what goes live is exactly what was tested.
+async function publish(branch) {
+    requireWorktree();
+    if ((await currentBranch()) !== branch) return { ok: false, message: `The worktree is not on ${branch}.` };
+    if (await isDirty()) return { ok: false, message: 'There are uncommitted changes — commit them first.' };
+    const fetched = await fetchDeployBranch();
+    if (!fetched.ok) return { ok: false, message: `Could not fetch ${DEPLOY_BRANCH}: ${fetched.stderr || fetched.error}` };
+    const target = `origin/${DEPLOY_BRANCH}`;
+    if (!(await commitsAhead(branch, target))) return { ok: false, message: 'There is nothing new to publish.' };
 
-function lockWorkspace(branch) {
-    try {
-        fs.mkdirSync(path.dirname(LOCK_PATH), { recursive: true });
-        fs.writeFileSync(LOCK_PATH, branch, 'utf8');
-    } catch (e) { /* best-effort */ }
-}
-
-function unlockWorkspace() {
-    try { fs.rmSync(LOCK_PATH, { force: true }); } catch (e) { /* already gone */ }
+    const merge = await git([
+        '-c', `user.name=${COMMIT_NAME}`,
+        '-c', `user.email=${COMMIT_EMAIL}`,
+        'merge', '--no-edit', target,
+    ]);
+    if (!merge.ok) {
+        await git(['merge', '--abort']);
+        return { ok: false, message: `${branch} conflicts with ${DEPLOY_BRANCH}; the agent has to resolve that first.` };
+    }
+    for (const task of ['test', 'build']) {
+        const res = await runTask(task);
+        if (!res.ok) {
+            return { ok: false, message: `Not published: ${res.command} failed.\n${truncate(res.stderr || res.stdout, 1500)}` };
+        }
+    }
+    const pushed = await git(['push', 'origin', `HEAD:refs/heads/${DEPLOY_BRANCH}`], { timeout: 180000 });
+    if (!pushed.ok) return { ok: false, message: `Not published: ${pushed.stderr || pushed.error}` };
+    return { ok: true, branch, commit: await headCommit(), message: `Published to ${DEPLOY_BRANCH}.` };
 }
 
 module.exports = {
     REPO_ROOT,
+    WORKTREE,
+    DEPLOY_BRANCH,
     WorkspaceError,
     resolveInRepo,
     isAllowedTask,
@@ -427,6 +479,7 @@ module.exports = {
     diff,
     commitAll,
     push,
-    lockWorkspace,
-    unlockWorkspace,
+    openWorktree,
+    fetchDeployBranch,
+    publish,
 };

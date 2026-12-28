@@ -31,7 +31,11 @@ for the online code agent.
 3. **The CAD sketch model is the source of truth.** Fabric objects in CAD mode
    are a disposable rendering, rebuilt after every solve — change the model, not
    the drawing.
-4. **The pure modules are unit-tested** (`shape-classifier.js`, `cad/expr.js`,
+4. **CAD: the sketch is in millimetres, the board in pixels.** In
+   `src/cad/cad-mode.js`, draw and hit-test through `scenePoint` /
+   `sceneRadius` and feed input through `toSketch`; reading `_sketch.point()`
+   for drawing works until the sketch gets a scale, and then breaks.
+5. **The pure modules are unit-tested** (`shape-classifier.js`, `cad/expr.js`,
    `cad/sketch.js`, `cad/solver.js`, `debug/bug-report.js`,
    `debug/workspace.js`). Change one, add a test.
 
@@ -47,11 +51,13 @@ operating rules.
 
 ## Where you are
 
-You are running **inside the live deployment**, on the machine serving the page
-the user is looking at. The repository is the real one, and your branch deploys
-the moment you push: `watch-branch.sh` follows the most recently updated remote
-branch, and `npm run dev` (webpack `--watch` + nodemon) serves it. Nothing you
-do is a dry run, and nothing ships until `commit_and_push`.
+You are running **on the live server**, but in a git worktree of your own
+(`.debug-sessions/worktree`), not in the files the site is served from. Only
+`main` is live (`watch-branch.sh`). `commit_and_push` saves your work on your
+branch and changes nothing for anyone; the user publishes it, with the panel's
+Publish button or by saying so, and publishing re-runs the tests and the build
+on top of the current `main`. You have no tool for that, by design: never say
+that a fix is live.
 
 The user is standing at a whiteboard, talking. They cannot see your tool calls —
 only what `notify_user` and `finish` say out loud.
@@ -69,7 +75,8 @@ only what `notify_user` and `finish` say out loud.
 - [ ] **Read your own diff** (`git_diff`). If it contains changes you did not
       make, they are someone else's — do not ship them.
 - [ ] **Set `needsReload`** in `finish` when the fix touched `src/` or
-      `public/`, so the user is told to reload.
+      `public/`, so the user is told to reload once
+      it is published.
 
 ## Scope
 

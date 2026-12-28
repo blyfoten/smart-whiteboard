@@ -118,6 +118,7 @@ function publicState(session) {
         changedFiles: session.changedFiles || [],
         commits: session.commits || [],
         pushed: !!session.pushed,
+        published: !!session.published,
         needsReload: !!session.needsReload,
         lastSummary: session.lastSummary || '',
         queued: (session.pending || []).length,
@@ -138,37 +139,34 @@ function imageBlock(screenshot) {
     return { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
 }
 
-// Where a new session's branch should start from.
-//
-// If the deployment is sitting on an earlier session's debug branch, branching
-// from HEAD would silently inherit that session's commits — which is how a first
-// session ends up abandoned at its base while a second one carries its work. So
-// walk back to what that session itself started from, and make sure the branch
-// being left behind is pushed rather than orphaned locally.
-async function resolveBase() {
+// Leave the shared worktree clean before another branch is checked out in it:
+// whatever an earlier session had not committed or pushed goes onto that
+// session's own branch, so it is neither lost nor carried into the next one.
+async function preserveCurrentWork() {
     const current = await workspace.currentBranch();
     const owner = list().find((s) => s.branch === current);
-    if (!owner) return { base: current, preserved: null };
-
-    let preserved = null;
-    const unpushed = await workspace.unpushedCount(current);
-    if (unpushed !== 0) {
-        const ahead = await workspace.commitsAhead(current, owner.baseBranch);
-        if (ahead > 0) {
-            const res = await workspace.push(current);
-            preserved = { branch: current, commits: ahead, pushed: res.ok, message: res.message };
-            const prior = sessions.get(owner.id);
-            if (prior) {
-                emit(prior, {
-                    kind: 'info',
-                    message: res.ok
-                        ? `Pushed ${ahead} commit(s) on ${current} before a new debug session started.`
-                        : `Could not push ${current} before a new session started: ${res.message}`,
-                });
-            }
-        }
+    if (!owner) return null;
+    if (await workspace.isDirty()) {
+        await workspace.commitAll(`chore: wip from debug session ${owner.id}`, current);
     }
-    return { base: owner.baseBranch, preserved };
+    if ((await workspace.unpushedCount(current)) === 0) return null;
+    const ahead = await workspace.commitsAhead(current, `origin/${workspace.DEPLOY_BRANCH}`);
+    if (!ahead) return null;
+    const res = await workspace.push(current);
+    return { branch: current, commits: ahead, pushed: res.ok, message: res.message };
+}
+
+// Check a session's branch out in the worktree, preserving any other session's work.
+async function checkoutSession(branch, from) {
+    await workspace.openWorktree();
+    if ((await workspace.currentBranch()) === branch) return null;
+    const preserved = await preserveCurrentWork();
+    await workspace.createBranch(branch, from);
+    return preserved;
+}
+
+function busySession(except) {
+    return Array.from(sessions.values()).find((s) => s !== except && s.status === 'working') || null;
 }
 
 async function create({ report: rawReport, context, screenshot } = {}) {
@@ -176,13 +174,13 @@ async function create({ report: rawReport, context, screenshot } = {}) {
         throw new Error('The debug coding agent is not configured — the server needs ANTHROPIC_API_KEY.');
     }
     const { report, warnings } = normalizeBugReport(rawReport);
-    const { base: baseBranch, preserved } = await resolveBase();
-    // Uncommitted work in the deployment's tree comes along onto the new branch
-    // (git's own behaviour). Say so in the briefing rather than letting the agent
-    // mistake someone else's edits for its own.
-    const dirty = await workspace.isDirty();
+    const busy = busySession();
+    if (busy) throw new Error(`The coding agent is still working on "${busy.report.title}". Wait for it or stop it first.`);
+    const baseBranch = workspace.DEPLOY_BRANCH;
     const branch = branchNameFor(report, new Date());
-    await workspace.createBranch(branch, baseBranch);
+    await workspace.openWorktree();
+    await workspace.fetchDeployBranch(); // best effort: offline, the last known state will do
+    const preserved = await checkoutSession(branch, `origin/${baseBranch}`);
     const commit = await workspace.headCommit();
 
     const image = imageBlock(screenshot);
@@ -210,11 +208,6 @@ async function create({ report: rawReport, context, screenshot } = {}) {
                 {
                     type: 'text',
                     text: briefing +
-                        (dirty
-                            ? '\n\nNOTE: the working tree already had uncommitted changes when this branch was ' +
-                              'created — they are not yours. Check git_diff before committing so you do not ship them ' +
-                              'by accident.'
-                            : '') +
                         '\n\nInvestigate and fix this. Start now.',
                 },
             ],
@@ -251,14 +244,8 @@ async function runQueue(session) {
     session.cancelled = false;
     emit(session, { kind: 'status', status: 'working' });
 
-    // Between turns the session is idle and watch-branch.sh is free to move the
-    // shared checkout elsewhere (e.g. a newer push from another session). Lock
-    // it for the whole turn — including the re-checkout below, in case that's
-    // exactly what happened — so nothing switches branches out from under the
-    // agent while it edits, commits and pushes.
-    workspace.lockWorkspace(session.branch);
     try {
-        await workspace.createBranch(session.branch);
+        await checkoutSession(session.branch);
         while (true) {
             if (session.pending.length) {
                 appendUserText(session, session.pending.splice(0, session.pending.length).join('\n\n'));
@@ -271,6 +258,7 @@ async function runQueue(session) {
             session.lastSummary = result.summary;
             session.needsReload = session.needsReload || result.needsReload;
             session.pushed = session.pushed || result.pushed;
+            if (result.pushed) session.published = false; // newer work than what is live
             persist(session);
             if (!session.pending.length || session.cancelled) break;
         }
@@ -280,8 +268,6 @@ async function runQueue(session) {
         session.status = 'error';
         emit(session, { kind: 'error', message: (e && e.message) || String(e) });
         emit(session, { kind: 'status', status: 'error' });
-    } finally {
-        workspace.unlockWorkspace();
     }
     persist(session);
 }
@@ -292,6 +278,8 @@ function send(session, text) {
     const message = String(text || '').trim();
     if (!message) return { ok: false, message: 'Nothing to send.' };
     if (session.status === 'ended') return { ok: false, message: 'This debug session has ended.' };
+    const busy = busySession(session);
+    if (busy) return { ok: false, message: `The coding agent is busy with "${busy.report.title}". Try again when it is done.` };
     session.pending.push(message);
     emit(session, { kind: 'user', message });
     if (session.status !== 'working') {
@@ -308,21 +296,43 @@ function cancel(session) {
     return { ok: true };
 }
 
+// Put the session's fix live. Only ever called on the user's say-so (the voice
+// tool or the panel's button) — the coding agent itself has no tool for it.
+async function publish(session) {
+    if (session.status === 'working') return { ok: false, message: 'The agent is still working — wait until it is done.' };
+    const busy = busySession(session);
+    if (busy) return { ok: false, message: `The coding agent is busy with "${busy.report.title}".` };
+    const before = session.status;
+    session.status = 'working'; // keeps a turn from starting underneath the merge
+    emit(session, { kind: 'info', message: 'Testing the fix together with the live version…' });
+    let result;
+    try {
+        await checkoutSession(session.branch);
+        result = await workspace.publish(session.branch);
+    } catch (e) {
+        result = { ok: false, message: e.message };
+    }
+    session.status = before;
+    if (result.ok) session.published = true;
+    emit(session, result.ok
+        ? { kind: 'info', message: `${result.message} The site picks it up within half a minute.` }
+        : { kind: 'info', message: result.message });
+    emit(session, { kind: 'status', status: session.status });
+    persist(session);
+    return result;
+}
+
 async function end(session, { push = true } = {}) {
     session.cancelled = true;
     session.pending = [];
     let pushResult = null;
-    if (push) {
-        workspace.lockWorkspace(session.branch);
-        try {
-            await workspace.createBranch(session.branch);
-            const dirty = await workspace.isDirty();
-            if (dirty) {
-                const commit = await workspace.commitAll(`chore: wip from debug session ${session.id}`, session.branch);
-                if (commit.ok) pushResult = await workspace.push(session.branch);
-            }
-        } finally {
-            workspace.unlockWorkspace();
+    // Another session may own the worktree right now; its checkout preserved this
+    // one's work already.
+    if (push && !busySession(session)) {
+        await checkoutSession(session.branch);
+        if (await workspace.isDirty()) {
+            const commit = await workspace.commitAll(`chore: wip from debug session ${session.id}`, session.branch);
+            if (commit.ok) pushResult = await workspace.push(session.branch);
         }
     }
     session.status = 'ended';
@@ -378,5 +388,5 @@ function remove(id) {
 }
 
 module.exports = {
-    isConfigured, create, get, send, cancel, end, list, remove, subscribe, publicState, emit, STORE_DIR,
+    isConfigured, create, get, send, cancel, publish, end, list, remove, subscribe, publicState, emit, STORE_DIR,
 };

@@ -21,7 +21,13 @@ const apiKey = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY;
 
 const client = Anthropic && apiKey ? new Anthropic({ apiKey }) : null;
 
+// These models always think first, and thinking counts towards max_tokens — a cap
+// sized for the answer alone comes back empty.
+const MAX_TOKENS = 16000;
+
 function textOf(resp) {
+    if (resp.stop_reason === 'refusal') throw new Error('Claude declined this request.');
+    if (resp.stop_reason === 'max_tokens') throw new Error('Claude ran out of room before finishing its answer.');
     const block = (resp.content || []).find((b) => b.type === 'text');
     return (block && block.text ? block.text : '').trim();
 }
@@ -49,7 +55,8 @@ module.exports = {
 
         const resp = await client.messages.create({
             model: model || resolveModel('claude', null, 'vision'),
-            max_tokens: 1024,
+            max_tokens: MAX_TOKENS,
+            output_config: { effort: 'low' }, // reading, not reasoning
             system: SYSTEM_PROMPT,
             messages: [
                 {
@@ -67,7 +74,8 @@ module.exports = {
     async solve(equation, model) {
         const resp = await client.messages.create({
             model: model || resolveModel('claude', null, 'solve'),
-            max_tokens: 1024,
+            max_tokens: MAX_TOKENS,
+            output_config: { effort: 'medium' },
             system: 'You are a mathematical assistant.',
             messages: [{ role: 'user', content: `Solve the equation: ${equation}` }],
         });

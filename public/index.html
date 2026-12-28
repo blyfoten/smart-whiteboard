@@ -442,7 +442,8 @@
     }
     .debug-controls button { font-size: 11px; white-space: nowrap; }
     #debug-reload { background: #7e57c2; color: #fff; border: 1px solid #5e35b1; border-radius: 4px; }
-    #debug-reload.hidden { display: none; }
+    #debug-publish { background: #2e7d32; color: #fff; border: 1px solid #1b5e20; border-radius: 4px; }
+    #debug-reload.hidden, #debug-publish.hidden { display: none; }
 
     /* Mobile overrides */
     @media (max-width: 768px) {
@@ -619,6 +620,7 @@
         <div class="debug-controls">
           <input type="text" id="debug-input" placeholder="Tell the coding agent something…" />
           <button id="debug-send" title="Send to the coding agent">Send</button>
+          <button id="debug-publish" class="hidden" title="Test the fix with the live version and put it live">Publish</button>
           <button id="debug-reload" class="hidden" title="The fix changed the page — reload to load it">Reload</button>
           <button id="debug-end" title="Commit, push and close this debug session">End session</button>
         </div>

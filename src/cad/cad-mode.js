@@ -24,6 +24,7 @@ import { classifyStroke, pathToPoints, MIN_SIZE } from '../shape-classifier.js';
 import { pointerSlop } from '../pointer.js';
 import { Sketch } from './sketch.js';
 import { solveSketch } from './solver.js';
+import { isLiteral } from './expr.js';
 import {
   suspend as historySuspend,
   pushComposite,
@@ -84,6 +85,32 @@ export function getCadSelection() {
   return _selection.slice();
 }
 
+// --- units ---
+//
+// The sketch is in millimetres once it has a scale; the board is in pixels.
+// Everything that draws, hit-tests or takes input goes through these four, and
+// nothing else in this file may mix the two.
+
+function unitsPerPx() {
+  return _sketch.mmPerPx || 1;
+}
+
+// A sketch point's position on the board, or null when there is no such point.
+export function scenePoint(id) {
+  const p = _sketch.point(id);
+  const u = unitsPerPx();
+  return p ? { x: p.x / u, y: p.y / u } : null;
+}
+
+export function sceneRadius(e) {
+  return e.r / unitsPerPx();
+}
+
+function toSketch(p) {
+  const u = unitsPerPx();
+  return { x: p.x * u, y: p.y * u };
+}
+
 // --- solving & undo ---
 
 function solve(pins) {
@@ -128,8 +155,8 @@ function fmt(n) {
   return Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
 }
 
-// A dimension label's text: plain numbers show their value, expressions show
-// "expr = value" so the parametric link stays visible on the canvas.
+// A dimension label's text: plain values show in millimetres however they were
+// typed, expressions show "expr = value" so the parametric link stays visible.
 function dimText(c) {
   let val;
   try {
@@ -137,38 +164,39 @@ function dimText(c) {
   } catch (e) {
     return `${c.expr} = ?`;
   }
-  const plain = /^\s*-?\d+(\.\d+)?\s*$/.test(String(c.expr));
   const prefix = c.type === 'radius' ? 'R' : '';
   const suffix = c.type === 'angle' ? '°' : '';
-  if (plain) return `${prefix}${fmt(val)}${suffix}`;
+  if (isLiteral(c.expr)) return `${prefix}${fmt(val)}${suffix}`;
   return `${c.expr} = ${prefix}${fmt(val)}${suffix}`;
 }
 
 function dimLabelPosition(c) {
   if (c.type === 'distance') {
-    const a = _sketch.point(c.p1);
-    const b = _sketch.point(c.p2);
+    const a = scenePoint(c.p1);
+    const b = scenePoint(c.p2);
     if (!a || !b) return null;
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     // Perpendicular offset so the label sits beside the measured span.
     const nx = -(b.y - a.y) / len;
     const ny = (b.x - a.x) / len;
-    return { x: (a.x + b.x) / 2 + nx * 16, y: (a.y + b.y) / 2 + ny * 16 };
+    // Text is wider than it is high, so a steep span needs more room.
+    const gap = 16 + Math.abs(nx) * 12;
+    return { x: (a.x + b.x) / 2 + nx * gap, y: (a.y + b.y) / 2 + ny * gap };
   }
   if (c.type === 'radius') {
     const circ = _sketch.entity(c.circle);
-    const ctr = circ && _sketch.point(circ.c);
+    const ctr = circ && scenePoint(circ.c);
     if (!ctr) return null;
     const k = Math.SQRT1_2;
-    return { x: ctr.x + circ.r * k + 10, y: ctr.y - circ.r * k - 10 };
+    return { x: ctr.x + sceneRadius(circ) * k + 10, y: ctr.y - sceneRadius(circ) * k - 10 };
   }
   if (c.type === 'angle') {
     const la = _sketch.entity(c.a);
     const lb = _sketch.entity(c.b);
     if (!la || !lb) return null;
     const mid = (l) => {
-      const p1 = _sketch.point(l.p1);
-      const p2 = _sketch.point(l.p2);
+      const p1 = scenePoint(l.p1);
+      const p2 = scenePoint(l.p2);
       return { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
     };
     const ma = mid(la);
@@ -227,19 +255,28 @@ function lineGlyphs(lineId) {
   return out;
 }
 
+function glyphPosition(a, b) {
+  return { left: (a.x + b.x) / 2 + 6, top: (a.y + b.y) / 2 + 6 };
+}
+
+function arcObject(e, ctr, stroke) {
+  const d = arcPathD(ctr.x, ctr.y, Math.max(1, sceneRadius(e)), e.startAngle, e.endAngle);
+  return new FabricPath(d, baseProps('entity', e.id, {
+    stroke, strokeWidth: 2, fill: '', strokeLineCap: 'round',
+  }));
+}
+
 // Build the Fabric objects rendering the whole sketch, in stacking order
-// (lines and circles under markers). `skipPoints` names point markers that are
-// mid-drag: Fabric owns their position during a transform, so rebuilding them
-// underneath would fight the drag (and, inside a multi-selection, corrupt it).
-function buildObjects(skipPoints) {
+// (lines and circles under markers).
+function buildObjects() {
   const out = [];
 
   for (const e of _sketch.entities) {
     const selected = isSelected('entity', e.id);
     const stroke = selected ? COLOR.selected : COLOR.entity;
     if (e.type === 'line') {
-      const a = _sketch.point(e.p1);
-      const b = _sketch.point(e.p2);
+      const a = scenePoint(e.p1);
+      const b = scenePoint(e.p2);
       if (!a || !b) continue;
       out.push(new FabricLine([a.x, a.y, b.x, b.y], baseProps('entity', e.id, {
         stroke, strokeWidth: 2, strokeLineCap: 'round',
@@ -247,34 +284,30 @@ function buildObjects(skipPoints) {
       const glyphs = lineGlyphs(e.id);
       if (glyphs.length) {
         out.push(new FabricText(glyphs.join(''), baseProps('glyph', e.id, {
-          left: (a.x + b.x) / 2 + 6,
-          top: (a.y + b.y) / 2 + 6,
+          ...glyphPosition(a, b),
           fontSize: 11,
           fontFamily: 'sans-serif',
           fill: COLOR.glyph,
         })));
       }
     } else if (e.type === 'circle') {
-      const ctr = _sketch.point(e.c);
+      const ctr = scenePoint(e.c);
       if (!ctr) continue;
       out.push(new FabricCircle(baseProps('entity', e.id, {
         left: ctr.x, top: ctr.y, originX: 'center', originY: 'center',
-        radius: Math.max(1, e.r), fill: '', stroke, strokeWidth: 2,
+        radius: Math.max(1, sceneRadius(e)), fill: '', stroke, strokeWidth: 2,
       })));
     } else if (e.type === 'arc') {
-      const ctr = _sketch.point(e.c);
+      const ctr = scenePoint(e.c);
       if (!ctr) continue;
-      const d = arcPathD(ctr.x, ctr.y, Math.max(1, e.r), e.startAngle, e.endAngle);
-      out.push(new FabricPath(d, baseProps('entity', e.id, {
-        stroke, strokeWidth: 2, fill: '', strokeLineCap: 'round',
-      })));
+      out.push(arcObject(e, ctr, stroke));
     }
   }
 
   // Point markers — the only selectable CAD rendering. Dragging one (or a
   // marquee full of them) in Select mode moves the geometry via the solver.
-  for (const p of _sketch.points) {
-    if (skipPoints && skipPoints.has(p.id)) continue;
+  for (const { id } of _sketch.points) {
+    const p = { id, ...scenePoint(id) };
     const selected = isSelected('point', p.id);
     const fixed = isPointFixed(p.id);
     out.push(new FabricCircle(baseProps('point', p.id, {
@@ -313,7 +346,7 @@ export function render() {
   if (!_canvas) return;
   historySuspend(() => {
     _fxObjects.forEach((o) => _canvas.remove(o));
-    _fxObjects = buildObjects(null);
+    _fxObjects = buildObjects();
     _fxObjects.forEach((o) => _canvas.add(o));
   });
   _canvas.requestRenderAll();
@@ -345,8 +378,8 @@ function findLineNear(x, y, tol, excludeIds = new Set()) {
   let bestD = tol;
   for (const e of _sketch.lines()) {
     if (excludeIds.has(e.id)) continue;
-    const a = _sketch.point(e.p1);
-    const b = _sketch.point(e.p2);
+    const a = scenePoint(e.p1);
+    const b = scenePoint(e.p2);
     if (!a || !b) continue;
     const d = distToSegment({ x, y }, a, b);
     if (d <= bestD) { best = e; bestD = d; }
@@ -370,7 +403,7 @@ function addChainToSketch(vertices, closed) {
   }
 
   const before = new Set(_sketch.points.map((p) => p.id));
-  const { points, lines } = _sketch.addChain(vertices, closed, mergeTol);
+  const { points, lines } = _sketch.addChain(vertices.map(toSketch), closed, mergeTol * unitsPerPx());
 
   lines.forEach((l, i) => {
     if (segAxis[i]) _sketch.addConstraint({ type: segAxis[i], line: l.id });
@@ -382,12 +415,24 @@ function addChainToSketch(vertices, closed) {
     for (const endIdx of [0, points.length - 1]) {
       const p = points[endIdx];
       if (!before.has(p.id)) {
-        const hit = findLineNear(p.x, p.y, SNAP_ONLINE / zoom, newIds);
+        const at = scenePoint(p.id);
+        const hit = findLineNear(at.x, at.y, SNAP_ONLINE / zoom, newIds);
         if (hit) _sketch.addConstraint({ type: 'pointOnLine', point: p.id, line: hit.id });
       }
     }
   }
   return { points, lines };
+}
+
+// Circles and arcs from board coordinates.
+function addCircleToSketch(cx, cy, r) {
+  const c = toSketch({ x: cx, y: cy });
+  return _sketch.addCircle(c.x, c.y, r * unitsPerPx());
+}
+
+function addArcToSketch(cx, cy, r, startAngle, endAngle) {
+  const c = toSketch({ x: cx, y: cy });
+  return _sketch.addArc(c.x, c.y, r * unitsPerPx(), startAngle, endAngle);
 }
 
 // Entry point from modes.js for a completed freehand stroke in CAD mode.
@@ -420,10 +465,10 @@ export function cadHandleStroke(path) {
     }
     case 'circle':
     case 'ellipse': // an ellipse becomes its mean circle (sketches have no ellipse entity)
-      _sketch.addCircle(desc.cx, desc.cy, (desc.rx + desc.ry) / 2);
+      addCircleToSketch(desc.cx, desc.cy, (desc.rx + desc.ry) / 2);
       break;
     case 'arc':
-      _sketch.addArc(desc.cx, desc.cy, desc.r, desc.startAngle, desc.endAngle);
+      addArcToSketch(desc.cx, desc.cy, desc.r, desc.startAngle, desc.endAngle);
       break;
     default:
       return;
@@ -465,24 +510,25 @@ function hitTest(x, y, slop = 0) {
     const pos = dimLabelPosition(c);
     if (pos) consider({ kind: 'dim', id: c.id }, Math.hypot(pos.x - x, pos.y - y), radius(HIT_DIM));
   }
-  for (const p of _sketch.points) {
-    consider({ kind: 'point', id: p.id }, Math.hypot(p.x - x, p.y - y), radius(HIT_POINT));
+  for (const { id } of _sketch.points) {
+    const p = scenePoint(id);
+    consider({ kind: 'point', id }, Math.hypot(p.x - x, p.y - y), radius(HIT_POINT));
   }
   for (const e of _sketch.circles()) {
-    const ctr = _sketch.point(e.c);
+    const ctr = scenePoint(e.c);
     if (ctr) {
-      consider({ kind: 'entity', id: e.id }, Math.abs(Math.hypot(ctr.x - x, ctr.y - y) - e.r), radius(HIT_EDGE));
+      consider({ kind: 'entity', id: e.id }, Math.abs(Math.hypot(ctr.x - x, ctr.y - y) - sceneRadius(e)), radius(HIT_EDGE));
     }
   }
   for (const e of _sketch.arcs()) {
-    const ctr = _sketch.point(e.c);
+    const ctr = scenePoint(e.c);
     if (ctr && angleInArc(Math.atan2(y - ctr.y, x - ctr.x), e.startAngle, e.endAngle)) {
-      consider({ kind: 'entity', id: e.id }, Math.abs(Math.hypot(ctr.x - x, ctr.y - y) - e.r), radius(HIT_EDGE));
+      consider({ kind: 'entity', id: e.id }, Math.abs(Math.hypot(ctr.x - x, ctr.y - y) - sceneRadius(e)), radius(HIT_EDGE));
     }
   }
   for (const e of _sketch.lines()) {
-    const a = _sketch.point(e.p1);
-    const b = _sketch.point(e.p2);
+    const a = scenePoint(e.p1);
+    const b = scenePoint(e.p2);
     if (a && b) consider({ kind: 'entity', id: e.id }, distToSegment({ x, y }, a, b), radius(HIT_EDGE));
   }
   return best;
@@ -751,22 +797,59 @@ function dimensionDraft(sel) {
 
 const DIM_HINT = 'Select a line (length), two points (distance), a circle (radius), or two lines (angle).';
 
+const isLength = (c) => c.type === 'distance' || c.type === 'radius';
+
+// The size a length dimension currently has in the drawing, in sketch units.
+function measuredLength(c) {
+  if (c.type === 'radius') return _sketch.entity(c.circle).r;
+  const a = _sketch.point(c.p1);
+  const b = _sketch.point(c.p2);
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+// Give dimension `c` (a new one, or one already in the sketch) the expression
+// `text`. The first length given to a sketch without a scale sets the scale: the
+// drawing keeps its shape and learns how big it is. Every later one moves the
+// geometry. Returns null, or why the value can't be used; the sketch is then
+// unchanged.
+function applyDimension(c, text) {
+  let value;
+  try {
+    value = _sketch.evalDim(text);
+  } catch (e) {
+    return `Bad expression: ${e.message}`;
+  }
+  if (isLength(c)) {
+    if (!(value > 0)) return 'A length must be greater than zero.';
+    if (!_sketch.mmPerPx) {
+      const drawn = measuredLength(c);
+      if (!(drawn > 1)) return 'This is too short to set the scale from. Dimension something longer first.';
+      _sketch.setScale(value / drawn);
+    }
+  }
+  if (c.id) c.expr = text;
+  else _sketch.addConstraint({ ...c, expr: text });
+  return null;
+}
+
 // Toolbar entry point: dimension the current selection, prompting with the
 // measured value (input accepts parameter expressions). Returns null or a reason.
 export function addDimension(promptFn = window.prompt) {
   const draft = dimensionDraft({ lines: selectedLines(), circles: selectedCircles(), points: selectedPoints() });
   if (!draft) return DIM_HINT;
 
-  const input = promptFn(`${draft.label} — number or expression (params allowed):`, fmt(draft.current));
+  const setsScale = isLength(draft.constraint) && !_sketch.mmPerPx;
+  const question = !isLength(draft.constraint)
+    ? `${draft.label} — number or expression (params allowed):`
+    : setsScale
+      ? `${draft.label} in reality, e.g. 3500 (mm), 3,5 m or 350 cm. This sets the scale of the whole sketch:`
+      : `${draft.label} in mm, or with a unit (3,5 m, 350 cm). Expressions and params allowed:`;
+  const input = promptFn(question, setsScale ? '' : fmt(draft.current));
   if (input === null || input.trim() === '') return null; // cancelled
-  try {
-    _sketch.evalDim(input); // validate before committing
-  } catch (e) {
-    return `Bad expression: ${e.message}`;
-  }
 
   const before = _sketch.toJSON();
-  _sketch.addConstraint({ ...draft.constraint, expr: input.trim() });
+  const err = applyDimension(draft.constraint, input.trim());
+  if (err) return err;
   _selection = [];
   commit(before);
   return null;
@@ -776,16 +859,22 @@ export function addDimension(promptFn = window.prompt) {
 export function editDimension(constraintId, promptFn = window.prompt) {
   const c = _sketch.constraint(constraintId);
   if (!c || c.expr === undefined) return;
-  const input = promptFn('New value or expression:', c.expr);
-  if (input === null || input.trim() === '' || input.trim() === c.expr) return;
-  try {
-    _sketch.evalDim(input);
-  } catch (e) {
-    if (typeof window !== 'undefined' && window.alert) window.alert(`Bad expression: ${e.message}`);
+  // A board from before sketches had units: confirming the old number is a valid
+  // answer here, it says that the number was millimetres.
+  const setsScale = isLength(c) && !_sketch.mmPerPx;
+  const input = promptFn(
+    setsScale
+      ? 'Length in reality, e.g. 3500 (mm), 3,5 m or 350 cm. This sets the scale of the whole sketch:'
+      : 'New value or expression:',
+    c.expr
+  );
+  if (input === null || input.trim() === '' || (input.trim() === c.expr && !setsScale)) return;
+  const before = _sketch.toJSON();
+  const err = applyDimension(c, input.trim());
+  if (err) {
+    if (typeof window !== 'undefined' && window.alert) window.alert(err);
     return;
   }
-  const before = _sketch.toJSON();
-  c.expr = input.trim();
   commit(before);
 }
 
@@ -862,7 +951,7 @@ export function cadApiSketchChain(sceneVerts, closed) {
 
 export function cadApiSketchCircle(cx, cy, r) {
   const before = _sketch.toJSON();
-  const c = _sketch.addCircle(Number(cx), Number(cy), Math.max(1, Number(r)));
+  const c = addCircleToSketch(Number(cx), Number(cy), Math.max(1, Number(r)));
   commit(before);
   return { ok: true, id: c.id, centerPointId: c.c };
 }
@@ -873,7 +962,7 @@ export function cadApiSketchArc(cx, cy, r, startAngleDeg, endAngleDeg) {
   const before = _sketch.toJSON();
   const startAngle = (Number(startAngleDeg) * Math.PI) / 180;
   const endAngle = (Number(endAngleDeg) * Math.PI) / 180;
-  const e = _sketch.addArc(Number(cx), Number(cy), Math.max(1, Number(r)), startAngle, endAngle);
+  const e = addArcToSketch(Number(cx), Number(cy), Math.max(1, Number(r)), startAngle, endAngle);
   commit(before);
   return { ok: true, id: e.id, centerPointId: e.c };
 }
@@ -889,37 +978,33 @@ export function cadApiConstrain(type, entityIds, pointIds) {
   return null;
 }
 
-// Add a dimension by ids (expr in sketch units / degrees), or change an
+// Add a dimension by ids (expr in mm or with a unit / degrees), or change an
 // existing dimension's expression when dimId is given.
 export function cadApiDimension({ entityIds, pointIds, expr, dimId }) {
   if (expr == null || String(expr).trim() === '') return { error: 'expr is required' };
   const text = String(expr).trim();
-  try {
-    _sketch.evalDim(text);
-  } catch (e) {
-    return { error: `Bad expression: ${e.message}` };
-  }
-
   const before = _sketch.toJSON();
+  const setsScale = !_sketch.mmPerPx;
+  let target;
   if (dimId != null) {
-    const c = _sketch.constraint(String(dimId));
-    if (!c || c.expr === undefined) return { error: `No dimension with id '${dimId}'.` };
-    c.expr = text;
-    commit(before);
-    return { ok: true, id: c.id };
+    target = _sketch.constraint(String(dimId));
+    if (!target || target.expr === undefined) return { error: `No dimension with id '${dimId}'.` };
+  } else {
+    const sel = resolveRefs(entityIds, pointIds);
+    if (sel.missing.length) return { error: `Unknown id(s): ${sel.missing.join(', ')} — call cad_get_sketch for current ids.` };
+    const draft = dimensionDraft(sel);
+    if (!draft) return { error: DIM_HINT };
+    target = draft.constraint;
   }
-
-  const sel = resolveRefs(entityIds, pointIds);
-  if (sel.missing.length) return { error: `Unknown id(s): ${sel.missing.join(', ')} — call cad_get_sketch for current ids.` };
-  const draft = dimensionDraft(sel);
-  if (!draft) return { error: DIM_HINT };
-  const con = _sketch.addConstraint({ ...draft.constraint, expr: text });
+  const err = applyDimension(target, text);
+  if (err) return { error: err };
   commit(before);
-  return { ok: true, id: con.id, kind: draft.constraint.type };
+  const id = target.id || _sketch.constraints[_sketch.constraints.length - 1].id;
+  return { ok: true, id, kind: target.type, scaleSet: setsScale && !!_sketch.mmPerPx };
 }
 
 // Parallel-copy an existing line chain at a perpendicular distance — the CAD
-// "offset" tool (wall/panel faces, parallel edges). `entityIds` must be one
+// "offset" tool (wall/panel faces, parallel edges), `distance` in mm. `entityIds` must be one
 // connected, non-branching run of existing lines; `distance` is signed
 // (negative flips the side). An open chain also gets end-cap lines dimensioned
 // to the offset amount, so a wall's thickness is a driving dimension from the
@@ -928,6 +1013,7 @@ export function cadApiOffset(entityIds, distance) {
   const ids = (Array.isArray(entityIds) ? entityIds : [entityIds]).map(String);
   const d = Number(distance);
   if (!Number.isFinite(d) || d === 0) return { error: 'distance must be a non-zero number' };
+  if (!_sketch.mmPerPx) return { error: 'The sketch has no scale yet, so a distance in mm means nothing. Dimension one known length first (cad_dimension).' };
   const missing = ids.filter((id) => !_sketch.entity(id));
   if (missing.length) return { error: `Unknown id(s): ${missing.join(', ')} — call cad_get_sketch for current ids.` };
   const before = _sketch.toJSON();
@@ -978,29 +1064,29 @@ export function cadApiDelete(ids) {
   return { ok: true, removed };
 }
 
-// A full, plain-JSON view of the sketch in SCENE coordinates: entities with
-// their geometry, constraints (dimensions carry expr + value), parameters,
+// A full, plain-JSON view of the sketch with positions in SCENE coordinates and
+// sizes in sketch units (mm once there is a scale): entities, constraints (dimensions carry expr + value), parameters,
 // DOF and solve status. canvas-actions.js converts coords to board percent.
 export function cadApiSummary() {
   const scope = _sketch.paramScope();
   const entities = _sketch.entities.map((e) => {
     if (e.type === 'line') {
-      const a = _sketch.point(e.p1);
-      const b = _sketch.point(e.p2);
+      const a = scenePoint(e.p1);
+      const b = scenePoint(e.p2);
       return {
         id: e.id, type: 'line', p1: e.p1, p2: e.p2,
-        a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y },
-        length: Math.hypot(b.x - a.x, b.y - a.y),
+        a, b,
+        length: _sketch.lineLength(e),
       };
     }
-    const ctr = _sketch.point(e.c);
+    const center = scenePoint(e.c);
     if (e.type === 'arc') {
       return {
-        id: e.id, type: 'arc', centerPointId: e.c, center: { x: ctr.x, y: ctr.y }, radius: e.r,
+        id: e.id, type: 'arc', centerPointId: e.c, center, radius: e.r,
         startAngleDeg: (e.startAngle * 180) / Math.PI, endAngleDeg: (e.endAngle * 180) / Math.PI,
       };
     }
-    return { id: e.id, type: 'circle', centerPointId: e.c, center: { x: ctr.x, y: ctr.y }, radius: e.r };
+    return { id: e.id, type: 'circle', centerPointId: e.c, center, radius: e.r };
   });
   const constraints = _sketch.constraints.map((c) => {
     const out = { id: c.id, type: c.type };
@@ -1012,7 +1098,8 @@ export function cadApiSummary() {
     return out;
   });
   return {
-    points: _sketch.points.map((p) => ({ id: p.id, x: p.x, y: p.y, fixed: isPointFixed(p.id) })),
+    mmPerPx: _sketch.mmPerPx,
+    points: _sketch.points.map((p) => ({ id: p.id, ...scenePoint(p.id), fixed: isPointFixed(p.id) })),
     entities,
     constraints,
     params: _sketch.params.map((p) => ({ name: p.name, expr: p.expr, value: scope[p.name] })),
@@ -1056,7 +1143,7 @@ export function initCad(canvas, opts = {}) {
     const pins = new Map();
     for (const marker of _dragMarkers) {
       const p = _sketch.point(marker._cad.id);
-      if (p) pins.set(p.id, markerScenePosition(marker));
+      if (p) pins.set(p.id, toSketch(markerScenePosition(marker)));
     }
     if (!pins.size) return;
     solve(pins);
@@ -1114,21 +1201,47 @@ function markerScenePosition(marker) {
   return { x: m[4], y: m[5] };
 }
 
-// Live update of the rendering from the model during a drag. The markers being
-// dragged are left alone (Fabric owns their position mid-transform, and inside
-// a multi-selection removing one would corrupt the selection); everything else
-// is cheap to rebuild wholesale.
+// Live update of the rendering from the model during a drag. Objects are moved,
+// not rebuilt: creating a few hundred Fabric objects on every pointer move is
+// slower than solving the sketch. The markers being dragged are left alone —
+// Fabric owns their position mid-transform. Releasing them renders from scratch.
 function syncFromModel(draggedMarkers) {
-  const keep = draggedMarkers.filter((o) => _fxObjects.includes(o));
-  const skipPoints = new Set(keep.map((o) => o._cad && o._cad.id).filter(Boolean));
+  const dragged = new Set(draggedMarkers);
   historySuspend(() => {
-    _fxObjects.forEach((o) => { if (!keep.includes(o)) _canvas.remove(o); });
-    const rebuilt = buildObjects(skipPoints);
-    rebuilt.forEach((o) => _canvas.add(o));
-    _fxObjects = [...keep, ...rebuilt];
-    // A single dragged marker stays on top of the freshly added geometry. (For
-    // a multi-selection Fabric manages the group's own stacking.)
-    if (keep.length === 1) _canvas.bringObjectToFront(keep[0]);
+    _fxObjects = _fxObjects.map((o) => (dragged.has(o) ? o : moveToModel(o)));
   });
   _canvas.requestRenderAll();
+}
+
+// Bring one rendered object to where the model now has it; returns the object, or
+// its replacement (an arc's path has its geometry baked in).
+function moveToModel(o) {
+  const { kind, id } = o._cad;
+  if (kind === 'point') {
+    const p = scenePoint(id);
+    o.set({ left: p.x, top: p.y });
+  } else if (kind === 'dim') {
+    const pos = dimLabelPosition(_sketch.constraint(id));
+    if (pos) o.set({ left: pos.x, top: pos.y });
+  } else {
+    const e = _sketch.entity(id);
+    if (e.type === 'line') {
+      const a = scenePoint(e.p1);
+      const b = scenePoint(e.p2);
+      if (kind === 'glyph') o.set(glyphPosition(a, b));
+      else o.set({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+    } else {
+      const ctr = scenePoint(e.c);
+      if (e.type === 'arc') {
+        const next = arcObject(e, ctr, o.stroke);
+        const at = _canvas.getObjects().indexOf(o);
+        _canvas.remove(o);
+        _canvas.insertAt(at, next);
+        return next;
+      }
+      o.set({ left: ctr.x, top: ctr.y, radius: Math.max(1, sceneRadius(e)) });
+    }
+  }
+  o.setCoords();
+  return o;
 }

@@ -859,8 +859,8 @@ export async function executeAction(name, args = {}) {
 
     // ---- CAD sketch tools (parametric mode) --------------------------------
     // Positions come in as board percent and are converted to scene units here;
-    // dimensions/parameters use SCENE units (the numbers shown on the canvas
-    // labels). cad_get_sketch reports both so the model can convert.
+    // dimensions/parameters are millimetres (the numbers on the canvas labels).
+    // Until a first length dimension has set the scale, sizes are not reported.
 
     case 'cad_sketch_line': {
       const a = pctToScene(canvas, args.x1, args.y1);
@@ -888,7 +888,7 @@ export async function executeAction(name, args = {}) {
       const c = pctToScene(canvas, args.cx, args.cy);
       const r = pctLen(canvas, num(args.radius, 5), 0).w;
       const res = cadApiSketchCircle(c.x, c.y, r);
-      return res.error ? { ok: false, message: res.error } : { ...res, radiusUnits: round1(r), ...cadStatusOf() };
+      return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
     case 'cad_sketch_arc': {
       // Angles are absolute degrees on the y-down board, so they need no
@@ -896,10 +896,11 @@ export async function executeAction(name, args = {}) {
       const c = pctToScene(canvas, args.cx, args.cy);
       const r = pctLen(canvas, num(args.radius, 5), 0).w;
       const res = cadApiSketchArc(c.x, c.y, r, num(args.startAngleDeg, 0), num(args.endAngleDeg, 90));
-      return res.error ? { ok: false, message: res.error } : { ...res, radiusUnits: round1(r), ...cadStatusOf() };
+      return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
     case 'cad_get_sketch': {
       const s = cadApiSummary();
+      const mm = (key, value) => (s.mmPerPx ? { [key]: round1(value) } : {});
       const pct = (pt) => {
         const p = sceneToPct(canvas, pt.x, pt.y);
         return { x: round1(p.x), y: round1(p.y) };
@@ -907,16 +908,22 @@ export async function executeAction(name, args = {}) {
       return {
         points: s.points.map((p) => ({ id: p.id, ...pct(p), fixed: p.fixed })),
         entities: s.entities.map((e) => (e.type === 'line'
-          ? { id: e.id, type: 'line', p1: e.p1, p2: e.p2, a: pct(e.a), b: pct(e.b), lengthUnits: round1(e.length) }
-          : { id: e.id, type: 'circle', centerPointId: e.centerPointId, center: pct(e.center), radiusUnits: round1(e.radius) })),
+          ? { id: e.id, type: 'line', p1: e.p1, p2: e.p2, a: pct(e.a), b: pct(e.b), ...mm('lengthMm', e.length) }
+          : {
+            id: e.id, type: e.type, centerPointId: e.centerPointId, center: pct(e.center), ...mm('radiusMm', e.radius),
+            ...(e.type === 'arc' ? { startAngleDeg: round1(e.startAngleDeg), endAngleDeg: round1(e.endAngleDeg) } : {}),
+          })),
         constraints: s.constraints,
         params: s.params,
         degreesOfFreedom: s.degreesOfFreedom,
         solve: { ok: s.solve.ok, maxResidual: round1(s.solve.maxResidual) },
-        unitsPerPercent: {
-          x: round1(pctLen(canvas, 1, 0).w),
-          y: round1(pctLen(canvas, 0, 1).h),
-        },
+        hasScale: !!s.mmPerPx,
+        ...(s.mmPerPx ? {
+          mmPerPercent: {
+            x: round1(pctLen(canvas, 1, 0).w * s.mmPerPx),
+            y: round1(pctLen(canvas, 0, 1).h * s.mmPerPx),
+          },
+        } : {}),
       };
     }
     case 'cad_constrain': {
@@ -958,6 +965,7 @@ function cadStatusOf() {
   return {
     solve: { ok: s.solve.ok, maxResidual: round1(s.solve.maxResidual) },
     degreesOfFreedom: s.degreesOfFreedom,
+    hasScale: !!s.mmPerPx,
   };
 }
 

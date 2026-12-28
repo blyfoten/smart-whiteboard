@@ -2,7 +2,7 @@
 //
 // The caller passes the model id to use (the server resolves it from the
 // selected tier — see providers/catalogue.js, where the ladder is Flash-Lite →
-// Flash → Pro). responseMimeType forces raw JSON, so the markdown-fence
+// Flash → Helium). responseMimeType forces raw JSON, so the markdown-fence
 // fallback in extract() is purely defensive.
 
 const { SYSTEM_PROMPT, EXTRACT_USER_PROMPT } = require('./schema');

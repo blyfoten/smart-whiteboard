@@ -175,13 +175,15 @@ check('trimMessages keeps the briefing and a well-formed tail', () => {
     messages.push({ role: 'assistant', content: `a${i}` });
     messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${i}` }] });
   }
-  const trimmed = agent.trimMessages(messages, 20);
+  messages[199] = { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: 'x' }] };
+  const trimmed = agent.trimMessages(messages, { max: 100, keep: 20 });
   assert.equal(trimmed[0].content, 'briefing', 'the bug report is never dropped');
   assert.equal(trimmed[1].role, 'assistant', 'no two user turns in a row, no orphaned tool_result');
   for (let i = 1; i < trimmed.length; i++) {
     assert.notEqual(trimmed[i].role, trimmed[i - 1].role, `roles must alternate at index ${i}`);
   }
-  assert.deepEqual(agent.trimMessages(messages.slice(0, 5), 20).length, 5, 'a short transcript is untouched');
+  assert.ok(!JSON.stringify(trimmed).includes('"thinking"'), 'thinking does not survive a cut in the history it was signed against');
+  assert.equal(agent.trimMessages(messages, { max: 201, keep: 20 }), messages, 'nothing is touched below the limit');
 });
 
 await checkAsync('agent tools read the repo and report back', async () => {
@@ -249,6 +251,16 @@ check('sessions.list survives a corrupt header', () => {
     fs.rmSync(bad, { force: true });
     if (!existed) fs.rmSync(store, { recursive: true, force: true });
   }
+});
+
+await checkAsync('the live checkout can never be committed to, pushed or switched', async () => {
+  // No worktree has been opened here, so the module still points at this checkout.
+  for (const act of [
+    () => workspace.createBranch('debug/nope'),
+    () => workspace.commitAll('nope'),
+    () => workspace.push('main'),
+    () => workspace.publish('main'),
+  ]) await assert.rejects(act, /live checkout/);
 });
 
 check('truncate caps tool output', () => {

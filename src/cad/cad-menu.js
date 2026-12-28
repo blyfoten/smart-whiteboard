@@ -13,7 +13,7 @@ import { getCanvas } from '../canvas.js';
 import { getMode } from '../modes.js';
 import {
   getCadSelection, selectionDetails, applyConstraint, removeAxisFromSelection,
-  addDimension, deleteCadSelection, clearCadSelection, onCadChanged, formatValue,
+  addDimension, deleteCadSelection, clearCadSelection, onCadChanged, formatValue, scenePoint, sceneRadius,
 } from './cad-mode.js';
 
 let menuEl = null;
@@ -66,16 +66,16 @@ function selectionBounds(d) {
   };
   d.points.forEach((p) => grow(p.x, p.y));
   d.lines.forEach((l) => {
-    const a = d.sketch.point(l.p1);
-    const b = d.sketch.point(l.p2);
+    const a = scenePoint(l.p1);
+    const b = scenePoint(l.p2);
     if (a) grow(a.x, a.y);
     if (b) grow(b.x, b.y);
   });
   d.circles.forEach((c) => {
-    const ctr = d.sketch.point(c.c);
+    const ctr = scenePoint(c.c);
     if (ctr) {
-      grow(ctr.x - c.r, ctr.y - c.r);
-      grow(ctr.x + c.r, ctr.y + c.r);
+      grow(ctr.x - sceneRadius(c), ctr.y - sceneRadius(c));
+      grow(ctr.x + sceneRadius(c), ctr.y + sceneRadius(c));
     }
   });
   return minX === Infinity ? null : { minX, minY, maxX, maxY };
@@ -172,13 +172,13 @@ function buildMenu() {
   // Dimensions — labelled with the current measured value.
   if (nLines === 1 && !nCircles && !nPoints) {
     const len = d.sketch.lineLength(d.lines[0]);
-    row.appendChild(button(`📏 ${formatValue(len)}`, 'Dimension: length (number or expression)', () => run(() => addDimension())));
+    row.appendChild(button(`📏 ${d.sketch.mmPerPx ? formatValue(len) : 'Length'}`, 'Dimension: length (number or expression)', () => run(() => addDimension())));
   } else if (nPoints === 2 && !nLines && !nCircles) {
     const [p, q] = d.points;
     const dist = Math.hypot(q.x - p.x, q.y - p.y);
-    row.appendChild(button(`📏 ${formatValue(dist)}`, 'Dimension: distance between the points', () => run(() => addDimension())));
+    row.appendChild(button(`📏 ${d.sketch.mmPerPx ? formatValue(dist) : 'Distance'}`, 'Dimension: distance between the points', () => run(() => addDimension())));
   } else if (nCircles === 1 && !nLines && !nPoints) {
-    row.appendChild(button(`📏 R${formatValue(d.circles[0].r)}`, 'Dimension: radius', () => run(() => addDimension())));
+    row.appendChild(button(`📏 ${d.sketch.mmPerPx ? `R${formatValue(d.circles[0].r)}` : 'Radius'}`, 'Dimension: radius', () => run(() => addDimension())));
   } else if (nLines === 2 && !nCircles && !nPoints) {
     row.appendChild(button(`∠ ${formatValue(d.measuredAngle)}°`, 'Dimension: angle between the lines', () => run(() => addDimension())));
   }

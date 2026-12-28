@@ -44,6 +44,7 @@ function cacheElements() {
     sendBtn: el('debug-send'),
     endBtn: el('debug-end'),
     reloadBtn: el('debug-reload'),
+    publishBtn: el('debug-publish'),
     closeBtn: el('debug-collapse'),
     listBtn: el('debug-list-toggle'),
     list: el('debug-sessions'),
@@ -205,7 +206,9 @@ function render() {
     (state.changedFiles.length ? ` · ${state.changedFiles.length} file(s)` : '') +
     (state.commits.length ? ` · ${state.commits.length} commit(s)` : '');
   e.status.textContent = state.status === 'working' ? 'working…' : state.status;
-  e.reloadBtn.classList.toggle('hidden', !state.needsReload);
+  e.reloadBtn.classList.toggle('hidden', !(state.published && state.needsReload));
+  e.publishBtn.classList.toggle('hidden', !state.pushed || !!state.published);
+  e.publishBtn.disabled = state.status === 'working';
   e.input.disabled = state.status === 'ended';
   e.sendBtn.disabled = state.status === 'ended';
   e.endBtn.textContent = state.status === 'ended' ? 'Close' : 'End session';
@@ -320,6 +323,22 @@ async function sendMessage() {
   }
 }
 
+// Put the fix live. Deliberately a button of its own: nothing else in the panel
+// changes what other people see.
+async function publishSession() {
+  const { publishBtn } = cacheElements();
+  if (!state) return;
+  publishBtn.disabled = true;
+  try {
+    const res = await post(`/debug/session/${encodeURIComponent(state.id)}/publish`);
+    if (!res.success) line(`⚠️ ${res.message || 'Could not publish.'}`, 'debug-error');
+    await refreshState(state.id);
+  } catch (err) {
+    line(`⚠️ ${err.message}`, 'debug-error');
+    publishBtn.disabled = false;
+  }
+}
+
 async function endSession() {
   if (!state) return;
   if (state.status === 'ended') {
@@ -373,6 +392,7 @@ export function initDebugPanel() {
   });
   e.endBtn.addEventListener('click', endSession);
   e.reloadBtn.addEventListener('click', () => location.reload());
+  e.publishBtn.addEventListener('click', publishSession);
   e.closeBtn.addEventListener('click', () => e.panel.classList.toggle('collapsed'));
   e.hideBtn.addEventListener('click', (ev) => {
     ev.stopPropagation(); // the header itself collapses; this closes the panel

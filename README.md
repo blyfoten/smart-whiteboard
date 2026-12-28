@@ -9,7 +9,8 @@ Smart Whiteboard is an interactive web application that combines the simplicity 
 - **Graphing**: Automatically graph recognized equations.
 - **Voice Commands**: Control the whiteboard using voice commands.
 - **Multiple AI Models**: Choose between OpenAI GPT and Google Gemini for AI processing.
-- **Debug / bug-fix mode**: tell the voice assistant the app itself is broken and it hands the problem — with a screenshot, the console errors and what you did — to a coding agent that works on this repository, pushes a feature branch, and lets the running site hot-reload the fix. Off by default; see [`docs/debug-agent-skill.md`](docs/debug-agent-skill.md).
+- **CAD sketches in real measurements**: draw a room, dimension one wall as `3500`, `3,5 m` or `350 cm`, and the whole sketch gets its scale.
+- **Debug / bug-fix mode**: tell the voice assistant the app itself is broken and it hands the problem — with a screenshot, the console errors and what you did — to a coding agent that works on this repository, prepares a fix on a branch of its own. It goes live only when you publish it. Off by default; see [`docs/debug-agent-skill.md`](docs/debug-agent-skill.md).
 
 ## 2. Technologies Used
 
