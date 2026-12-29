@@ -25,7 +25,8 @@ import { pointerSlop } from '../pointer.js';
 import { Sketch } from './sketch.js';
 import { solveSketch } from './solver.js';
 import { isLiteral } from './expr.js';
-import { wallsOf, wallCandidates, outerLines, OUTER_WALL, INNER_WALL } from './walls.js';
+import { wallsOf, wallCandidates, outerLines, planLayout, namesOf, roomAt, OUTER_WALL, INNER_WALL } from './walls.js';
+import { KINDS, MIN_WIDTH, MAX_WIDTH, alongWall, openingsOf, placeFor, snapPlace, symbolOf } from './openings.js';
 import {
   suspend as historySuspend,
   pushComposite,
@@ -40,6 +41,9 @@ const COLOR = {
   dim: '#9c36b5',
   glyph: '#868e96',
   wall: 'rgba(73, 80, 87, 0.28)',
+  opening: '#1864ab',
+  lost: '#e03131',
+  room: '#495057',
 };
 
 const POINT_R = 4;
@@ -47,16 +51,19 @@ const HIT_POINT = 18;   // px: click-select radius for points
 const HIT_EDGE = 16;    // px: click-select distance for lines/circles
 const HIT_DIM = 24;     // px: click radius for dimension labels
 const SNAP_MERGE = 14;  // px: endpoint drawn near an existing point merges
+const HIT_WALL = 40;    // px: how far beside a wall a door may be put with the pen
 const SNAP_ONLINE = 10; // px: endpoint drawn near an existing line sticks to it
 
 // Priority nudge (in normalized-distance units) for targets that are small or
 // float above the geometry, so they win a near-tie against a line underneath.
-const BIAS = { dim: 0.25, point: 0.35, entity: 0 };
+const BIAS = { dim: 0.25, point: 0.35, entity: 0, opening: 0.3, room: 0 };
 
 let _canvas = null;
 let _getMode = () => 'draw';
 let _sketch = new Sketch();
-let _selection = [];     // [{ kind: 'point'|'entity'|'dim', id }]
+let _selection = [];     // [{ kind: 'point'|'entity'|'dim'|'opening', id, at (where it was tapped) }]
+let _placing = null;     // the kind of opening the next tap or stroke on a wall puts there
+let _hint = '';          // what the toolbar says about that
 let _status = { ok: true, maxResidual: 0 };
 let _fxObjects = [];     // every Fabric object currently rendered for the sketch
 let _dragBefore = null;  // sketch snapshot at the start of a point drag
@@ -85,6 +92,10 @@ export function getSolveStatus() {
 
 export function getCadSelection() {
   return _selection.slice();
+}
+
+export function getPlacing() {
+  return { kind: _placing, hint: _hint };
 }
 
 // --- units ---
@@ -280,20 +291,72 @@ function arcObject(e, ctr, stroke) {
   }));
 }
 
-// All walls as one filled path, so that they do not get darker where they meet
-// (every wall's corners go the same way round, see wallsOf). Null without walls.
-function wallsObject() {
-  if (!_sketch.mmPerPx) return null;
-  const u = _sketch.mmPerPx;
-  const d = wallsOf(_sketch).map((w) => `M ${w.shape.map((p) => `${p.x / u} ${p.y / u}`).join(' L ')} Z`).join(' ');
-  return d ? new FabricPath(d, baseProps('walls', '', { fill: COLOR.wall, stroke: null, strokeWidth: 0 })) : null;
+// Walls, openings and rooms as they are now; empty as long as there is no scale.
+function layout() {
+  return _sketch.mmPerPx ? planLayout(_sketch) : { walls: [], rooms: [], openings: [], gaps: [] };
+}
+
+const toScene = (p) => ({ x: p.x / unitsPerPx(), y: p.y / unitsPerPx() });
+
+const pathD = (pts) => `M ${pts.map((p) => { const q = toScene(p); return `${q.x} ${q.y}`; }).join(' L ')}`;
+
+const turn = (ring) => Math.sign(ring.reduce((sum, a, i) => {
+  const b = ring[(i + 1) % ring.length];
+  return sum + a.x * b.y - a.y * b.x;
+}, 0));
+
+// The dash pattern that leaves out a wall's line where one can walk through the wall.
+function lineDashes(plan, lineId) {
+  const gaps = plan.openings.filter((p) => p.fits && p.wall.id === lineId && p.opening.kind !== 'window').sort((a, b) => a.s - b.s);
+  if (!gaps.length) return null;
+  let at = 0;
+  const dashes = gaps.flatMap((p) => {
+    const solid = p.s - p.width / 2 - at;
+    at = p.s + p.width / 2;
+    return [Math.max(0, solid) / unitsPerPx(), p.width / unitsPerPx()];
+  });
+  return [...dashes, Math.max(0, gaps[0].wall.length - at) / unitsPerPx() + 1, 0];
+}
+
+// The middle of a laid out opening, on the board.
+function openingCentre({ box }) {
+  return toScene({ x: (box[0].x + box[2].x) / 2, y: (box[0].y + box[2].y) / 2 });
+}
+
+function roomText(room, name) {
+  const area = `${(room.area / 1e6).toFixed(1)} m²`;
+  return name ? `${name.name}\n${area}` : area;
+}
+
+// Walls, openings and room names, everything that follows from the walls. All walls are
+// one filled path, so that they do not get darker where they meet (every wall's corners go
+// the same way round, see wallsOf); an opening the other way round leaves a hole in it.
+function planObjects(plan) {
+  const out = [];
+  const holes = plan.openings.filter((p) => p.fits)
+    .map((p) => (turn(p.box) === turn(p.wall.shape) ? [...p.box].reverse() : p.box));
+  const d = [...plan.walls.map((w) => w.shape), ...holes].map((ring) => `${pathD(ring)} Z`).join(' ');
+  if (d) out.push(new FabricPath(d, baseProps('plan', '', { fill: COLOR.wall, stroke: null, strokeWidth: 0 })));
+  for (const p of plan.openings) {
+    const stroke = isSelected('opening', p.opening.id) ? COLOR.selected : p.fits ? COLOR.opening : COLOR.lost;
+    out.push(new FabricPath(symbolOf(p).map(pathD).join(' '), baseProps('plan', '', { fill: '', stroke, strokeWidth: 2 })));
+  }
+  const names = namesOf(_sketch, plan.rooms);
+  plan.rooms.forEach((room, i) => {
+    const at = toScene(room.label);
+    out.push(new FabricText(roomText(room, names[i]), baseProps('plan', '', {
+      left: at.x, top: at.y, originX: 'center', originY: 'center', textAlign: 'center',
+      fontSize: 14, fontFamily: 'sans-serif', fill: COLOR.room,
+    })));
+  });
+  return out;
 }
 
 // Build the Fabric objects rendering the whole sketch, in stacking order
-// (walls under lines and circles, those under markers).
+// (walls and what is in them under lines and circles, those under markers).
 function buildObjects() {
-  const walls = wallsObject();
-  const out = walls ? [walls] : [];
+  const plan = layout();
+  const out = planObjects(plan);
 
   for (const e of _sketch.entities) {
     const selected = isSelected('entity', e.id);
@@ -303,7 +366,7 @@ function buildObjects() {
       const b = scenePoint(e.p2);
       if (!a || !b) continue;
       out.push(new FabricLine([a.x, a.y, b.x, b.y], baseProps('entity', e.id, {
-        stroke, strokeWidth: 2, strokeLineCap: 'round',
+        stroke, strokeWidth: 2, strokeLineCap: 'butt', strokeDashArray: lineDashes(plan, e.id),
       })));
       const glyphs = lineGlyphs(e.id);
       if (glyphs.length) {
@@ -343,6 +406,17 @@ function buildObjects() {
       selectable: true,
       evented: true,
       hoverCursor: 'move',
+    })));
+  }
+
+  // An opening is dragged along its wall by the dot in its middle.
+  for (const p of plan.openings) {
+    const at = openingCentre(p);
+    const stroke = isSelected('opening', p.opening.id) ? COLOR.selected : p.fits ? COLOR.opening : COLOR.lost;
+    out.push(new FabricCircle(baseProps('opening', p.opening.id, {
+      left: at.x, top: at.y, originX: 'center', originY: 'center',
+      radius: POINT_R, fill: stroke, stroke, strokeWidth: 2,
+      selectable: true, evented: true, hoverCursor: 'move',
     })));
   }
 
@@ -463,6 +537,11 @@ function addArcToSketch(cx, cy, r, startAngle, endAngle) {
 export function cadHandleStroke(path) {
   if (!_canvas) return;
   const pts = pathToPoints(path);
+  if (_placing) {
+    historySuspend(() => _canvas.remove(path));
+    placeOpening(pts);
+    return;
+  }
   const desc = classifyStroke(pts);
   if (!desc) return; // unrecognized: stays as plain ink annotation
 
@@ -555,6 +634,17 @@ function hitTest(x, y, slop = 0) {
     const b = scenePoint(e.p2);
     if (a && b) consider({ kind: 'entity', id: e.id }, distToSegment({ x, y }, a, b), radius(HIT_EDGE));
   }
+  const plan = layout();
+  const p = toSketch({ x, y });
+  for (const o of plan.openings) {
+    const { s, d } = alongWall(o.wall, p);
+    const beside = Math.hypot(Math.max(0, Math.abs(s - o.s) - o.width / 2), Math.max(0, Math.abs(d) - o.wall.thickness / 2));
+    consider({ kind: 'opening', id: o.opening.id }, beside / unitsPerPx(), radius(HIT_EDGE));
+  }
+  for (const room of plan.rooms) {
+    const at = toScene(room.label);
+    consider({ kind: 'room', room }, Math.hypot(at.x - x, at.y - y), radius(HIT_DIM));
+  }
   return best;
 }
 
@@ -575,6 +665,11 @@ export function cadHandleClick(dotPath) {
   const h = dotPath.height || 0;
   const x = (dotPath.left || 0) + w / 2;
   const y = (dotPath.top || 0) + h / 2;
+  if (_placing) {
+    placeOpening([{ x, y }]);
+    return;
+  }
+  _hint = '';
   const hit = hitTest(x, y, Math.hypot(w, h) / 2);
   if (!hit) {
     if (_selection.length) {
@@ -588,15 +683,22 @@ export function cadHandleClick(dotPath) {
     editDimension(hit.id);
     return;
   }
+  if (hit.kind === 'room') {
+    renameRoom(hit.room);
+    return;
+  }
+  // Doors and windows have their own menu, so they are not selected together with lines.
+  _selection = _selection.filter((s) => (s.kind === 'opening') === (hit.kind === 'opening'));
   const i = _selection.findIndex((s) => s.kind === hit.kind && s.id === hit.id);
   if (i >= 0) _selection.splice(i, 1); // click again to deselect
-  else _selection.push(hit);
+  else _selection.push({ ...hit, at: { x, y } });
   render();
   emitChanged();
 }
 
 export function clearCadSelection() {
-  if (!_selection.length) return;
+  if (!_selection.length && !_placing) return;
+  stopPlacing();
   _selection = [];
   render();
   emitChanged();
@@ -629,6 +731,7 @@ function selectedPoints() {
 
 function commit(before) {
   solve();
+  keepRoomNames();
   render();
   pushSketchUndo(before);
   emitChanged();
@@ -743,6 +846,7 @@ export function selectionDetails() {
     allFixed: points.length > 0 && points.every((p) => isPointFixed(p.id)),
     measuredAngle: lines.length === 2 ? measuredAngle(lines[0], lines[1]) : null,
     walls: lines.length > 0 && lines.every((l) => l.wall) ? wallDetails(lines) : null,
+    openings: selectedOpenings(),
   };
 }
 
@@ -795,7 +899,7 @@ function changeWalls(lines, change) {
 export function toggleWalls() {
   const lines = selectedLines();
   if (lines.length && lines.every((l) => l.wall)) {
-    return changeWalls(lines, () => lines.forEach((l) => { delete l.wall; }));
+    return changeWalls(lines, () => lines.forEach((l) => _sketch.removeWall(l.id)));
   }
   const todo = (lines.length ? lines : wallCandidates(_sketch)).filter((l) => !l.wall);
   if (!todo.length) return _sketch.lines().length ? 'All lines are walls already.' : 'Draw the rooms first.';
@@ -823,6 +927,219 @@ export function cycleWallLine() {
   return changeWalls(lines, () => lines.forEach((l) => { if (side.has(l.id)) l.wall = { ...l.wall, side: side.get(l.id) }; }));
 }
 
+// --- doors, windows and rooms ---
+
+const NO_WALLS = 'There are no walls yet. Draw the rooms, dimension one length and press 🧱 Walls first.';
+const kindName = (kind) => KINDS[kind].label.toLowerCase();
+
+function selectedOpenings() {
+  const ids = _selection.filter((s) => s.kind === 'opening').map((s) => s.id);
+  return ids.length ? layout().openings.filter((p) => ids.includes(p.opening.id)) : [];
+}
+
+function stopPlacing(hint = '') {
+  _placing = null;
+  _hint = hint;
+}
+
+// The wall nearest to sketch point p and where along it that is, or null if none is near.
+function wallNear(walls, p, reach) {
+  let best = null;
+  walls.forEach((wall) => {
+    const { s, d } = alongWall(wall, p);
+    const off = Math.hypot(Math.max(0, -s, s - wall.length), Math.max(0, Math.abs(d) - wall.thickness / 2));
+    if (off <= reach && (!best || off < best.off)) best = { wall, s, off };
+  });
+  return best;
+}
+
+// A new opening in `wall`. A door is hung on the side nearest to a corner, and opens
+// outwards if it leads outside. `more` overrides any of that. Returns the opening.
+function createOpening(wall, kind, width, more) {
+  const { from } = more;
+  return _sketch.addOpening({
+    line: wall.id, kind, width, hinge: from === 'p2' ? 'p2' : 'p1', swing: wall.outward || 1, ...more,
+  });
+}
+
+const noRoom = (kind, width) => `There is no room for a ${kindName(kind)} of ${fmt(width)} mm in that wall.`;
+
+// Put an opening of the chosen kind where the pen touched a wall: `pts` is the stroke in
+// scene coordinates. A stroke along the wall also says how wide the opening is.
+function placeOpening(pts) {
+  const kind = _placing;
+  const { walls } = layout();
+  const at = toSketch({
+    x: (Math.min(...pts.map((p) => p.x)) + Math.max(...pts.map((p) => p.x))) / 2,
+    y: (Math.min(...pts.map((p) => p.y)) + Math.max(...pts.map((p) => p.y))) / 2,
+  });
+  const zoom = (_canvas && _canvas.getZoom()) || 1;
+  const hit = wallNear(walls, at, (pointerSlop(HIT_WALL) / zoom) * unitsPerPx());
+  if (!hit) {
+    _hint = `That is not on a wall. Tap the wall where the ${kindName(kind)} goes.`;
+    emitChanged();
+    return;
+  }
+  const along = pts.map((p) => alongWall(hit.wall, toSketch(p)).s);
+  const drawn = Math.round((Math.max(...along) - Math.min(...along)) / 100) * 100;
+  const width = drawn >= 400 ? Math.min(drawn, MAX_WIDTH) : KINDS[kind].width;
+  stopPlacing(addOpeningAt(hit.wall.id, kind, width, hit.s) || '');
+  emitChanged();
+}
+
+function addOpeningAt(wallId, kind, width, s) {
+  const { walls } = layout();
+  const wall = walls.find((w) => w.id === wallId);
+  const place = wall && snapPlace(_sketch, walls, wall, width, s);
+  if (!place) return noRoom(kind, width);
+  const before = _sketch.toJSON();
+  const o = createOpening(wall, kind, String(width), place);
+  _selection = [{ kind: 'opening', id: o.id }];
+  commit(before);
+  return null;
+}
+
+// Toolbar and menu: put a door or window in the selected wall, where it was tapped. With
+// no wall selected, the next tap or stroke on a wall says where. Returns null or a reason.
+export function startOpening(kind) {
+  if (_placing === kind) {
+    stopPlacing();
+    emitChanged();
+    return null;
+  }
+  if (!_sketch.mmPerPx) return NO_SCALE;
+  const { walls } = layout();
+  if (!walls.length) return NO_WALLS;
+  const [one, ...others] = _selection.filter((s) => walls.some((w) => s.kind === 'entity' && w.id === s.id));
+  if (one && !others.length) {
+    const wall = walls.find((w) => w.id === one.id);
+    return addOpeningAt(wall.id, kind, KINDS[kind].width, one.at ? alongWall(wall, toSketch(one.at)).s : wall.length / 2);
+  }
+  _selection = [];
+  _placing = kind;
+  _hint = `Tap a wall where the ${kindName(kind)} goes, or draw along the wall to say how wide it is.`;
+  render();
+  emitChanged();
+  return null;
+}
+
+// Change openings; `change` gets each one as laid out and returns the new properties, or
+// a reason why not. Nothing changes unless all of them can.
+function changeOpenings(placed, change) {
+  if (!placed.length) return 'Select a door or window first.';
+  const next = placed.map((p) => change(p));
+  const reason = next.find((n) => typeof n === 'string');
+  if (reason) return reason;
+  const before = _sketch.toJSON();
+  placed.forEach((p, i) => Object.assign(p.opening, next[i]));
+  commit(before);
+  return null;
+}
+
+const checkWidth = (width) => (width >= MIN_WIDTH && width <= MAX_WIDTH ? null : 'A door or window is between 10 cm and 10 m wide.');
+
+// The properties that give a laid out opening the width `expr`. It stays where it is, or
+// moves as little as it must to fit.
+function widen(p, expr) {
+  let width;
+  try { width = _sketch.evalDim(expr); } catch (e) { return `Bad expression: ${e.message}`; }
+  if (checkWidth(width)) return checkWidth(width);
+  const { walls } = layout();
+  const wall = walls.find((w) => w.id === p.wall.id);
+  const o = p.opening;
+  const s = o.from === 'mid' ? p.s : p.s + ((o.from === 'p1' ? 1 : -1) * (width - p.width)) / 2;
+  const near = placeFor(_sketch, walls, wall, width, s, o.id);
+  if (near === null) return noRoom(o.kind, width);
+  return { width: expr, ...(Math.abs(near - s) > 0.5 ? snapPlace(_sketch, walls, wall, width, near, o.id) : {}) };
+}
+
+export function editOpeningWidth(promptFn = window.prompt) {
+  const placed = selectedOpenings();
+  if (!placed.length) return 'Select a door or window first.';
+  const input = promptFn('Width in mm, or with a unit (90 cm). Expressions and params allowed:', placed[0].opening.width);
+  if (input === null || input.trim() === '') return null; // cancelled
+  return changeOpenings(placed, (p) => widen(p, input.trim()));
+}
+
+// What an end of a wall is called on the board.
+export function endName(wall, end) {
+  const k = end === 'p1' ? -1 : 1;
+  if (Math.abs(wall.u.x) >= Math.abs(wall.u.y)) return wall.u.x * k > 0 ? 'right' : 'left';
+  return wall.u.y * k > 0 ? 'bottom' : 'top';
+}
+
+const collides = (kind) => `The ${kindName(kind)} does not fit there: another wall, a corner or another opening is in the way.`;
+
+export function editOpeningPosition(promptFn = window.prompt) {
+  const [p, ...others] = selectedOpenings();
+  if (!p || others.length) return 'Select one door or window first.';
+  const o = p.opening;
+  const from = o.from === 'mid' ? 'p1' : o.from;
+  const input = promptFn(
+    `Distance from the ${endName(p.wall, from)} end of the wall to the ${kindName(o.kind)}, in mm or with a unit. Write "mid" to keep it in the middle:`,
+    o.from === 'mid' ? 'mid' : o.gap
+  );
+  if (input === null || input.trim() === '') return null; // cancelled
+  const text = input.trim();
+  return changeOpenings([p], () => {
+    const next = /^mid/i.test(text) ? { from: 'mid', gap: '0' } : { from, gap: text };
+    if (next.from !== 'mid') {
+      try { _sketch.evalDim(text); } catch (e) { return `Bad expression: ${e.message}`; }
+    }
+    return fitsAs(o, next) ? next : collides(o.kind);
+  });
+}
+
+// Would opening `o` fit in its wall with these properties?
+function fitsAs(o, next) {
+  const trial = Sketch.fromJSON(_sketch.toJSON());
+  Object.assign(trial.opening(o.id), next);
+  trial.openings.sort((a, b) => (a.id === o.id) - (b.id === o.id)); // the others were there first
+  return openingsOf(trial, wallsOf(trial)).find((p) => p.opening.id === o.id)?.fits === true;
+}
+
+export function cycleOpeningKind() {
+  const kinds = Object.keys(KINDS);
+  return changeOpenings(selectedOpenings(), ({ opening: o }) => ({ kind: kinds[(kinds.indexOf(o.kind) + 1) % kinds.length] }));
+}
+
+export function flipDoor(what) {
+  return changeOpenings(selectedOpenings(), ({ opening: o }) => (what === 'hinge'
+    ? { hinge: o.hinge === 'p2' ? 'p1' : 'p2' }
+    : { swing: -o.swing }));
+}
+
+// Names stay with their rooms: after every change, note which walls each room has now.
+function keepRoomNames() {
+  if (!_sketch.rooms.length) return;
+  const { rooms } = layout();
+  const names = namesOf(_sketch, rooms);
+  _sketch.rooms = _sketch.rooms.map((r) => {
+    const i = names.indexOf(r);
+    return i < 0 ? r : { ...r, edges: rooms[i].edges };
+  });
+}
+
+function nameRoom(room, name) {
+  const before = _sketch.toJSON();
+  const { rooms } = layout();
+  const i = rooms.findIndex((r) => r.edges.join() === room.edges.join());
+  const old = namesOf(_sketch, rooms)[i];
+  _sketch.rooms = _sketch.rooms.filter((r) => r !== old);
+  if (name) _sketch.rooms.push({ id: _sketch._id('r'), name, edges: room.edges });
+  commit(before);
+}
+
+const cleanName = (name) => String(name).replace(/\s+/g, ' ').trim().slice(0, 60);
+
+function renameRoom(room, promptFn = window.prompt) {
+  const { rooms } = layout();
+  const old = namesOf(_sketch, rooms)[rooms.findIndex((r) => r.edges.join() === room.edges.join())];
+  const input = promptFn('Name of this room:', old ? old.name : '');
+  if (input === null || cleanName(input) === (old ? old.name : '')) return;
+  nameRoom(room, cleanName(input));
+}
+
 // Remove an axis (horizontal/vertical) constraint from every selected line —
 // the context menu's "toggle off" for an active H/V chip.
 export function removeAxisFromSelection(type) {
@@ -841,6 +1158,7 @@ export function removeAxisFromSelection(type) {
 // modes.js pokes this on every mode switch so mode-dependent CAD UI (the
 // context menu) re-evaluates without a modes → cad UI import cycle.
 export function notifyModeChanged() {
+  stopPlacing();
   emitChanged();
 }
 
@@ -992,6 +1310,9 @@ export function deleteCadSelection() {
       changed = true;
     } else if (s.kind === 'dim' && _sketch.constraint(s.id)) {
       _sketch.removeConstraint(s.id);
+      changed = true;
+    } else if (s.kind === 'opening' && _sketch.opening(s.id)) {
+      _sketch.removeOpening(s.id);
       changed = true;
     }
   }
@@ -1172,7 +1493,7 @@ export function cadApiWalls({ entityIds, thickness, line, remove }) {
   if (!lines.length || sel.circles.length) return { error: 'Only straight lines can be walls. Draw the rooms first.' };
   const expr = thickness == null || String(thickness).trim() === '' ? undefined : String(thickness).trim();
   const err = changeWalls(lines, () => (remove
-    ? lines.forEach((l) => { delete l.wall; })
+    ? lines.forEach((l) => _sketch.removeWall(l.id))
     : makeWalls(lines, { expr, line: line || undefined })));
   return err ? { error: err } : { ok: true, walls: wallSummary() };
 }
@@ -1180,6 +1501,118 @@ export function cadApiWalls({ entityIds, thickness, line, remove }) {
 function wallSummary() {
   if (!_sketch.mmPerPx) return [];
   return wallsOf(_sketch).map((w) => ({ id: w.id, thicknessMm: w.thickness, outerWall: w.exterior, line: w.line }));
+}
+
+// Directions as seen on the board (y down).
+const DIRECTIONS = { left: { x: -1, y: 0 }, right: { x: 1, y: 0 }, up: { x: 0, y: -1 }, down: { x: 0, y: 1 } };
+const dirName = (v) => (Math.abs(v.x) >= Math.abs(v.y) ? (v.x > 0 ? 'right' : 'left') : v.y > 0 ? 'down' : 'up');
+
+// Which way `dir` goes along v: 1, -1, or 0 when it is square to it or unknown.
+function towards(dir, v) {
+  const d = DIRECTIONS[dir];
+  const k = d ? d.x * v.x + d.y * v.y : 0;
+  return Math.abs(k) < 0.2 ? 0 : Math.sign(k);
+}
+
+// Put a door, window or other opening in a wall, or change one (`id`). `at` is a place in
+// scene coordinates; the wall is the nearest one unless `wallId` says which. `distance` is
+// from the end of the wall that lies in direction `fromEnd`. `hinge` is the direction of
+// the door's hinges, `opens` where it opens to: a direction, 'inside' or 'outside'.
+export function cadApiOpening({ id, kind, wallId, at, width, distance, fromEnd, hinge, opens }) {
+  if (!_sketch.mmPerPx) return { error: NO_SCALE };
+  const plan = layout();
+  if (!plan.walls.length) return { error: 'There are no walls yet: call cad_walls first.' };
+  const old = id == null ? null : plan.openings.find((p) => p.opening.id === String(id));
+  if (id != null && !old) return { error: `No door or window with id '${id}'.` };
+  const type = kind || (old && old.opening.kind);
+  if (!KINDS[type]) return { error: `kind must be one of: ${Object.keys(KINDS).join(', ')}.` };
+
+  const point = at && toSketch(at);
+  let wall = wallId != null ? plan.walls.find((w) => w.id === String(wallId)) : null;
+  if (wallId != null && !wall) return { error: `'${wallId}' is not a wall. Walls: ${plan.walls.map((w) => w.id).join(', ')}.` };
+  if (!wall && point) wall = (wallNear(plan.walls, point, Infinity) || {}).wall;
+  if (!wall) wall = old && old.wall;
+  if (!wall) return { error: 'Say which wall: wallId, or a place x, y on it.' };
+
+  const expr = width != null && String(width).trim() !== '' ? String(width).trim() : old ? old.opening.width : String(KINDS[type].width);
+  let mm;
+  try { mm = _sketch.evalDim(expr); } catch (e) { return { error: `Bad width: ${e.message}` }; }
+  if (checkWidth(mm)) return { error: checkWidth(mm) };
+
+  const next = { line: wall.id, kind: type, width: expr };
+  const except = old && old.opening.id;
+  const widest = placeFor(_sketch, plan.walls, wall, mm, null, except);
+  if (widest === null) return { error: noRoom(type, mm) };
+  if (distance != null && String(distance).trim() !== '') {
+    const way = towards({ top: 'up', bottom: 'down' }[fromEnd] || fromEnd, wall.u);
+    if (!way) return { error: `Say which end the distance is from: fromEnd '${endName(wall, 'p1')}' or '${endName(wall, 'p2')}'.` };
+    const gap = String(distance).trim();
+    try { _sketch.evalDim(gap); } catch (e) { return { error: `Bad distance: ${e.message}` }; }
+    Object.assign(next, { from: way < 0 ? 'p1' : 'p2', gap });
+  } else if (point) {
+    Object.assign(next, snapPlace(_sketch, plan.walls, wall, mm, alongWall(wall, point).s, except));
+  } else if (old && old.wall === wall) {
+    const moved = widen(old, expr);
+    if (typeof moved === 'string') return { error: moved };
+    Object.assign(next, moved);
+  } else if (Math.abs(widest - wall.length / 2) < 1) {
+    Object.assign(next, { from: 'mid', gap: '0' });
+  } else {
+    Object.assign(next, snapPlace(_sketch, plan.walls, wall, mm, widest, except));
+  }
+  if (hinge) {
+    const way = towards({ top: 'up', bottom: 'down' }[hinge] || hinge, wall.u);
+    if (!way) return { error: `The hinges are at the '${endName(wall, 'p1')}' or the '${endName(wall, 'p2')}' side of the opening in this wall.` };
+    next.hinge = way < 0 ? 'p1' : 'p2';
+  }
+  if (opens === 'inside' || opens === 'outside') {
+    if (!wall.outward) return { error: `This wall has no outside. Say opens '${dirName(wall.n)}' or '${dirName({ x: -wall.n.x, y: -wall.n.y })}'.` };
+    next.swing = opens === 'outside' ? wall.outward : -wall.outward;
+  } else if (opens) {
+    next.swing = towards(opens, wall.n);
+    if (!next.swing) return { error: `A door in this wall opens '${dirName(wall.n)}' or '${dirName({ x: -wall.n.x, y: -wall.n.y })}'.` };
+  }
+
+  const before = _sketch.toJSON();
+  const o = old ? Object.assign(old.opening, next) : createOpening(wall, type, expr, next);
+  if (!fitsAs(o, {})) {
+    _sketch = Sketch.fromJSON(before);
+    return { error: `${collides(type)} Leave out the distance to put it where there is room.` };
+  }
+  _selection = [];
+  commit(before);
+  return { ok: true, ...openingSummary().find((p) => p.id === o.id) };
+}
+
+function openingSummary(plan = layout()) {
+  return plan.openings.map((p) => {
+    const { opening: o, wall: w } = p;
+    return {
+      id: o.id, kind: o.kind, wallId: o.line, widthMm: p.width, center: openingCentre(p),
+      distanceMm: { [endName(w, 'p1')]: p.s - p.width / 2, [endName(w, 'p2')]: w.length - p.s - p.width / 2 },
+      ...(o.kind === 'door' ? {
+        hinge: endName(w, o.hinge),
+        opens: dirName({ x: w.n.x * o.swing, y: w.n.y * o.swing }),
+        ...(w.outward ? { opensTo: w.outward === o.swing ? 'outside' : 'inside' } : {}),
+      } : {}),
+      ...(p.fits ? {} : { problem: 'does not fit in its wall any more' }),
+    };
+  });
+}
+
+function roomSummary(plan = layout()) {
+  const names = namesOf(_sketch, plan.rooms);
+  return plan.rooms.map((r, i) => ({ name: names[i] ? names[i].name : null, areaM2: r.area / 1e6, center: toScene(r.label) }));
+}
+
+// Name the room that scene point `at` is in; an empty name takes the name away.
+export function cadApiNameRoom(at, name) {
+  const { rooms } = layout();
+  if (!rooms.length) return { error: 'There are no closed rooms. Draw the walls all the way round and call cad_walls first.' };
+  const room = roomAt(rooms, toSketch(at));
+  if (!room) return { error: 'That place is not in a room. cad_get_sketch lists the rooms with their centres.' };
+  nameRoom(room, cleanName(name == null ? '' : name));
+  return { ok: true, rooms: roomSummary() };
 }
 
 // A length in mm from '3.5 m', '3500' or a parameter expression; NaN if it isn't one.
@@ -1218,8 +1651,9 @@ export function cadApiDelete(ids) {
   for (const id of list) {
     if (_sketch.entity(id)) { _sketch.removeEntity(id); removed++; }
     else if (_sketch.constraint(id)) { _sketch.removeConstraint(id); removed++; }
+    else if (_sketch.opening(id)) { _sketch.removeOpening(id); removed++; }
   }
-  if (!removed) return { error: 'No matching entity or constraint ids.' };
+  if (!removed) return { error: 'No line, circle, constraint, dimension or opening has that id.' };
   _selection = [];
   commit(before);
   return { ok: true, removed };
@@ -1229,6 +1663,7 @@ export function cadApiDelete(ids) {
 // sizes in sketch units (mm once there is a scale): entities, constraints (dimensions carry expr + value), parameters,
 // DOF and solve status. canvas-actions.js converts coords to board percent.
 export function cadApiSummary() {
+  const plan = layout();
   const scope = _sketch.paramScope();
   const entities = _sketch.entities.map((e) => {
     if (e.type === 'line') {
@@ -1263,6 +1698,8 @@ export function cadApiSummary() {
     points: _sketch.points.map((p) => ({ id: p.id, ...scenePoint(p.id), fixed: isPointFixed(p.id) })),
     entities,
     walls: wallSummary(),
+    openings: openingSummary(plan),
+    rooms: roomSummary(plan),
     constraints,
     params: _sketch.params.map((p) => ({ name: p.name, expr: p.expr, value: scope[p.name] })),
     degreesOfFreedom: _sketch.degreesOfFreedom(),
@@ -1306,9 +1743,9 @@ export function initCad(canvas, opts = {}) {
     for (const marker of _dragMarkers) {
       const p = _sketch.point(marker._cad.id);
       if (p) pins.set(p.id, toSketch(markerScenePosition(marker)));
+      else slideOpening(marker);
     }
-    if (!pins.size) return;
-    solve(pins);
+    if (pins.size) solve(pins);
     syncFromModel(_dragMarkers);
   });
 
@@ -1317,10 +1754,7 @@ export function initCad(canvas, opts = {}) {
     const before = _dragBefore;
     _dragBefore = null;
     _dragMarkers = [];
-    solve();
-    render();
-    pushSketchUndo(before);
-    emitChanged();
+    commit(before);
   });
 
   window.addEventListener('keydown', (ev) => {
@@ -1351,8 +1785,19 @@ function cadPointMarkers(target) {
     ? [target]
     : (typeof target.getObjects === 'function' ? target.getObjects() : []);
   return candidates.filter(
-    (o) => o._cad && o._cad.kind === 'point' && _sketch.point(o._cad.id)
+    (o) => o._cad && ((o._cad.kind === 'point' && _sketch.point(o._cad.id))
+      || (o._cad.kind === 'opening' && _sketch.opening(o._cad.id)))
   );
+}
+
+// Move an opening along its wall to where its dragged dot is.
+function slideOpening(marker) {
+  const o = _sketch.opening(marker._cad.id);
+  const { walls, openings } = layout();
+  const p = o && openings.find((q) => q.opening === o);
+  if (!p) return;
+  const { s } = alongWall(p.wall, toSketch(markerScenePosition(marker)));
+  Object.assign(o, snapPlace(_sketch, walls, p.wall, p.width, s, o.id));
 }
 
 // A marker's centre in scene coordinates. Inside a multi-selection an object's
@@ -1369,8 +1814,16 @@ function markerScenePosition(marker) {
 // Fabric owns their position mid-transform. Releasing them renders from scratch.
 function syncFromModel(draggedMarkers) {
   const dragged = new Set(draggedMarkers);
+  const plan = layout();
+  const inPlan = (o) => o._cad.kind === 'plan';
   historySuspend(() => {
-    _fxObjects = _fxObjects.map((o) => (dragged.has(o) ? o : moveToModel(o)));
+    const rest = _fxObjects.filter((o) => !inPlan(o)).map((o) => (dragged.has(o) ? o : moveToModel(o, plan)));
+    const old = _fxObjects.filter(inPlan);
+    const at = _canvas.getObjects().indexOf(old[0] || rest[0]);
+    old.forEach((o) => _canvas.remove(o));
+    const next = planObjects(plan);
+    if (next.length) _canvas.insertAt(at, ...next);
+    _fxObjects = [...next, ...rest];
   });
   _canvas.requestRenderAll();
 }
@@ -1385,11 +1838,13 @@ function swap(o, next) {
 }
 
 // Bring one rendered object to where the model now has it; returns the object, or
-// its replacement (a path, as for arcs and walls, has its geometry baked in).
-function moveToModel(o) {
+// its replacement (a path, as for arcs, has its geometry baked in).
+function moveToModel(o, plan) {
   const { kind, id } = o._cad;
-  if (kind === 'walls') return swap(o, wallsObject());
-  if (kind === 'point') {
+  if (kind === 'opening') {
+    const p = plan.openings.find((q) => q.opening.id === id);
+    if (p) { const at = openingCentre(p); o.set({ left: at.x, top: at.y }); }
+  } else if (kind === 'point') {
     const p = scenePoint(id);
     o.set({ left: p.x, top: p.y });
   } else if (kind === 'dim') {
@@ -1401,7 +1856,7 @@ function moveToModel(o) {
       const a = scenePoint(e.p1);
       const b = scenePoint(e.p2);
       if (kind === 'glyph') o.set(glyphPosition(a, b));
-      else o.set({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      else o.set({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, strokeDashArray: lineDashes(plan, id) });
     } else {
       const ctr = scenePoint(e.c);
       if (e.type === 'arc') {

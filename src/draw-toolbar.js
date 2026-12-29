@@ -15,6 +15,7 @@ import {
 } from './draw-settings.js';
 import {
   applyConstraint, addDimension, toggleWalls, getSketch, getSolveStatus, onCadChanged,
+  startOpening, getPlacing,
 } from './cad/cad-mode.js';
 import { toggleCadPanel } from './cad/cad-panel.js';
 import { exportPlan } from './cad/plan-export.js';
@@ -136,6 +137,7 @@ function cadRow() {
       feedback.textContent = err || '';
     });
     group.appendChild(chip);
+    return chip;
   };
 
   group.appendChild(el('span', 'sub-label', 'Constrain'));
@@ -152,6 +154,8 @@ function cadRow() {
 
   group.appendChild(el('span', 'sub-label', 'Plan'));
   cmd('🧱 Walls', 'Make the selected lines walls, or all lines if none are selected', toggleWalls);
+  cmd('🚪 Door', 'Put a door in a wall: tap the wall, or draw along it', () => startOpening('door')).dataset.opening = 'door';
+  cmd('🪟 Window', 'Put a window in a wall: tap the wall, or draw along it', () => startOpening('window')).dataset.opening = 'window';
   const download = (label, title, format) => {
     const chip = el('button', 'sub-chip', label);
     chip.title = title;
@@ -178,6 +182,9 @@ function cadRow() {
   status.id = 'cad-toolbar-status';
   _updateCadStatusEl(status);
   group.appendChild(status);
+  const hint = el('span', 'cad-feedback');
+  hint.id = 'cad-toolbar-hint';
+  group.appendChild(hint);
   group.appendChild(feedback);
   return group;
 }
@@ -187,6 +194,12 @@ function cadRow() {
 function _updateCadStatus() {
   const status = document.getElementById('cad-toolbar-status');
   if (status) _updateCadStatusEl(status);
+  const placing = getPlacing();
+  const hint = document.getElementById('cad-toolbar-hint');
+  if (hint) hint.textContent = placing.hint;
+  document.querySelectorAll('#sub-toolbar [data-opening]').forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.opening === placing.kind);
+  });
 }
 
 function _updateCadStatusEl(status) {

@@ -34,6 +34,11 @@
 // dimension sets it: "this line is 3500" fixes how big everything else is. Boards
 // saved before sketches had units load the same way.
 
+// Walls, doors and windows, and room names are extras on top of the geometry; the
+// solver does not know them. A line is a wall when it has `wall` (see walls.js),
+// `openings` hang on such lines (see openings.js), and `rooms` holds the names given to
+// rooms: { id, name, edges }, where edges says which walls the room is between.
+
 import { evaluateExpression, isLiteral } from './expr.js';
 import { countFreedoms } from './solver.js';
 
@@ -106,6 +111,8 @@ export class Sketch {
     this.points = [];       // { id, x, y }
     this.entities = [];     // { id, type:'line', p1, p2 } | { id, type:'circle', c, r }
     this.constraints = [];  // see table above
+    this.openings = [];     // doors and windows, see openings.js
+    this.rooms = [];        // names of rooms, see walls.js
     this.params = [];       // { name, expr } — ordered, later ones may use earlier
     this.mmPerPx = null;    // null: no real size yet, coordinates are board pixels
     this._nextId = 1;
@@ -119,6 +126,7 @@ export class Sketch {
 
   point(id) { return this.points.find((p) => p.id === id) || null; }
   entity(id) { return this.entities.find((e) => e.id === id) || null; }
+  opening(id) { return this.openings.find((o) => o.id === id) || null; }
   constraint(id) { return this.constraints.find((c) => c.id === id) || null; }
   lines() { return this.entities.filter((e) => e.type === 'line'); }
   circles() { return this.entities.filter((e) => e.type === 'circle'); }
@@ -194,6 +202,23 @@ export class Sketch {
     return con;
   }
 
+  addOpening(o) {
+    const opening = { id: this._id('o'), ...o };
+    this.openings.push(opening);
+    return opening;
+  }
+
+  removeOpening(id) {
+    this.openings = this.openings.filter((o) => o.id !== id);
+  }
+
+  // Make a line a plain line again. Its doors and windows go with the wall.
+  removeWall(lineId) {
+    const line = this.entity(lineId);
+    if (line) delete line.wall;
+    this.openings = this.openings.filter((o) => o.line !== lineId);
+  }
+
   removeConstraint(id) {
     this.constraints = this.constraints.filter((c) => c.id !== id);
   }
@@ -204,6 +229,7 @@ export class Sketch {
     const ent = this.entity(id);
     if (!ent) return;
     this.entities = this.entities.filter((e) => e.id !== id);
+    this.openings = this.openings.filter((o) => o.line !== id);
     if (!this.entities.length) this.mmPerPx = null; // nothing left that has a size
     this.constraints = this.constraints.filter((c) => !this._refsEntity(c, ent));
     this._dropOffsetPairs((q) => q.line !== id);
@@ -262,6 +288,7 @@ export class Sketch {
     // Sweep entities whose ids vanished (a collapsed line) out of constraints.
     const ids = new Set(this.entities.map((e) => e.id));
     this._dropOffsetPairs((q) => ids.has(q.line));
+    this.openings = this.openings.filter((o) => ids.has(o.line));
     this.constraints = this.constraints.filter((c) => {
       for (const key of ['line', 'a', 'b', 'circle']) {
         if (c[key] !== undefined && !ids.has(c[key])) return false;
@@ -445,6 +472,8 @@ export class Sketch {
       points: this.points.map((p) => ({ ...p })),
       entities: this.entities.map((e) => ({ ...e })),
       constraints: this.constraints.map((c) => ({ ...c })),
+      openings: this.openings.map((o) => ({ ...o })),
+      rooms: this.rooms.map((r) => ({ ...r })),
       params: this.params.map((p) => ({ ...p })),
       mmPerPx: this.mmPerPx,
       nextId: this._nextId,
@@ -457,6 +486,8 @@ export class Sketch {
     s.points = (data.points || []).map((p) => ({ ...p }));
     s.entities = (data.entities || []).map((e) => ({ ...e }));
     s.constraints = (data.constraints || []).map((c) => ({ ...c }));
+    s.openings = (data.openings || []).map((o) => ({ ...o }));
+    s.rooms = (data.rooms || []).map((r) => ({ ...r }));
     s.params = (data.params || []).map((p) => ({ ...p }));
     s.mmPerPx = data.mmPerPx > 0 && Number.isFinite(data.mmPerPx) ? data.mmPerPx : null;
     s._nextId = data.nextId || 1;

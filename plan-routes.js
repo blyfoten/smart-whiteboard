@@ -17,7 +17,7 @@ function attachPlanRoutes(app, { limiter, env = process.env } = {}) {
     const base = (env.SCAN2CAD_URL || '').replace(/\/+$/, '');
     const publicBase = (env.SCAN2CAD_PUBLIC_URL || '').replace(/\/+$/, '');
 
-    // { format: 'dxf' | 'dwg' | '3d', plan: { name, walls, lines } } -> the file, or { url }
+    // { format: 'dxf' | 'dwg' | '3d', plan: { name, walls, openings, rooms, lines } } -> the file, or { url }
     app.post('/cad/export', limiter, async (req, res) => {
         const { format, plan } = req.body || {};
         const fail = (status, message) => res.status(status).json({ message });
@@ -33,6 +33,8 @@ function attachPlanRoutes(app, { limiter, env = process.env } = {}) {
                     name: String(plan.name || 'Plan').slice(0, 200),
                     walls: plan.walls,
                     lines: plan.lines || [],
+                    openings: plan.openings || [],
+                    rooms: plan.rooms || [],
                     keep: format === '3d', // a page can be reloaded, a download is done; scan2cad lists what it keeps
                 }),
                 signal,

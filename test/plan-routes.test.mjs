@@ -50,7 +50,13 @@ await check('a file comes back byte for byte', async () => {
   const res = await post(site, { format: 'dwg', plan: { name: 'Köket', walls } });
   assert.equal(res.status, 200);
   assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [0x41, 0x43, 0, 255]);
-  assert.deepEqual(got.at(-1), { name: 'Köket', walls, lines: [], keep: false });
+  assert.deepEqual(got.at(-1), { name: 'Köket', walls, lines: [], openings: [], rooms: [], keep: false });
+});
+
+await check('doors, windows and room names go along', async () => {
+  const more = { openings: [{ wall: 0, kind: 'window', at: 500, width: 400 }], rooms: [{ name: 'Hall', at: [1, 2] }] };
+  await post(site, { format: 'dwg', plan: { walls, ...more } });
+  assert.deepEqual({ openings: got.at(-1).openings, rooms: got.at(-1).rooms }, more);
 });
 
 await check('3D answers with the page to open', async () => {

@@ -9,12 +9,17 @@
 // the middle of it. So the lines go round the inside of the building, and a room that
 // is dimensioned as 4 m is 4 m between the walls. `side` 1 or -1 puts the wall to
 // one side of the line (1: along the normal of p1 -> p2, see `normal`), 0 on it.
+//
+// Rooms are the areas the walls enclose. A doorway left open in a wall closes a room too.
+
+import { openingsOf, KINDS } from './openings.js';
 
 export const OUTER_WALL = 200; // mm, for lines around the outside
 export const INNER_WALL = 100;
 const TOUCH = 1; // mm: closer than this is the same point
 const PARALLEL = 0.02; // sine of the angle
 const DOORWAY = 3000; // mm: a gap up to this long in a wall is an opening, not its end
+const ROOM_DOORWAY = 1500; // mm: a gap between two rooms longer than this makes them one room
 const REACH = 4; // how many wall thicknesses a sharp corner may stick out
 
 const add = (p, v, k = 1) => ({ x: p.x + v.x * k, y: p.y + v.y * k });
@@ -113,7 +118,7 @@ function doorways(segs, nodes) {
     for (const f of loose) {
       if (f.g === e.g || dot(e.u, f.u) > -1 + PARALLEL) continue;
       const v = sub(f.p, e.p);
-      if (Math.abs(cross(e.u, v)) <= Math.max(e.g.t, f.g.t) / 2) consider(dot(v, e.u), { node: f.node });
+      if (Math.abs(cross(e.u, v)) <= Math.max(e.g.t, f.g.t) / 2) consider(dot(v, e.u), { node: f.node, other: f.g });
     }
     for (const h of segs) {
       const x = h !== e.g && meet(e.p, e.u, h.a, h.u);
@@ -127,18 +132,18 @@ function doorways(segs, nodes) {
       best.node = near ? near.node : nodes.push(best.at) - 1;
       if (!near) best.h.stops.push({ node: best.node, s: best.s });
     }
-    bridges.push([e.node, best.node]);
+    bridges.push({ from: e.node, to: best.node, length: best.d, g: e.g, way: dot(e.u, e.g.u) > 0 ? 1 : -1, other: best.other, h: best.h });
   }
   return bridges;
 }
 
-// Find the outer walls: those with the outside on exactly one side. Sets `outward` on
-// every segment: 1 or -1 along its normal, or 0 for a wall between rooms.
-function findOutside(segs, nodes) {
-  const bridges = doorways(segs, nodes);
+// The areas between the walls. Returns { edges, faces }: an edge is one side of a stretch of
+// wall (or of a doorway), a face the round of edges that goes once round an area, or once
+// round everything that hangs together.
+function trace(segs, nodes, bridges) {
   const edges = []; // { from, to, walls: [{ g, way, len }] }; every edge is followed by its reverse
   const join = (from, to, g, len) => {
-    if (from === to) return;
+    if (from === to) return null;
     let e = edges.find((f) => f.from === from && f.to === to); // lines on top of each other are one edge
     if (!e) {
       e = { from, to, walls: [] };
@@ -148,12 +153,18 @@ function findOutside(segs, nodes) {
       edges.push(e, back);
     }
     if (g) { e.walls.push({ g, way: 1, len }); e.back.walls.push({ g, way: -1, len }); }
+    return e;
   };
   segs.forEach((g) => {
     g.stops.sort((p, q) => p.s - q.s);
     g.stops.slice(1).forEach((q, i) => join(g.stops[i].node, q.node, g, q.s - g.stops[i].s));
   });
-  bridges.forEach(([from, to]) => join(from, to));
+  bridges.forEach((b) => {
+    b.edge = join(b.from, b.to);
+    if (!b.edge || b.edge.gap) return;
+    b.edge.gap = { g: b.g, way: b.way };
+    b.edge.back.gap = { g: b.g, way: -b.way };
+  });
 
   const leaving = new Map();
   edges.forEach((e, i) => {
@@ -164,30 +175,35 @@ function findOutside(segs, nodes) {
   leaving.forEach((list) => list.sort((i, j) => edges[i].angle - edges[j].angle));
 
   // Walk along the edges, always taking the sharpest turn towards the normal's side.
-  // Each round goes once round an area, or once round everything that hangs together.
   const faces = [];
   edges.forEach((first, i) => {
     if (first.face !== undefined) return;
-    const ring = [];
+    const [ring, run] = [[], []];
     let area = 0;
     for (let k = i; edges[k].face === undefined;) {
       const e = edges[k];
       e.face = faces.length;
       ring.push(nodes[e.from]);
+      run.push(e);
       area += cross(nodes[e.from], nodes[e.to]);
       const list = leaving.get(e.to);
       k = list[(list.indexOf(k ^ 1) + list.length - 1) % list.length];
     }
-    faces.push({ ring, room: area > TOUCH });
+    faces.push({ ring, run, room: area > TOUCH });
   });
-  const within = (p, ring) => ring.reduce((inside, a, i) => {
-    const b = ring[(i + 1) % ring.length];
-    return (a.y > p.y) !== (b.y > p.y) && p.x < a.x + ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) ? !inside : inside;
-  }, false);
   // Walls standing free inside a room do not touch the outside either.
   faces.forEach((f) => {
     f.outside = !f.room && !faces.some((r) => r.room && !r.ring.includes(f.ring[0]) && within(f.ring[0], r.ring));
   });
+  return { edges, faces };
+}
+
+// Find the outer walls: those with the outside on exactly one side. Sets `outward` on
+// every segment: 1 or -1 along its normal, or 0 for a wall between rooms. Returns the
+// doorways that close a room.
+function findOutside(segs, nodes) {
+  const bridges = doorways(segs, nodes);
+  const { edges, faces } = trace(segs, nodes, bridges);
 
   segs.forEach((g) => { g.open = { 1: 0, '-1': 0 }; });
   edges.forEach((e) => { if (faces[e.face].outside) e.walls.forEach(({ g, way, len }) => { g.open[way] += len; }); });
@@ -195,7 +211,13 @@ function findOutside(segs, nodes) {
     const [plus, minus] = [g.open[1] > g.len / 2, g.open[-1] > g.len / 2];
     g.outward = plus === minus ? 0 : plus ? 1 : -1;
   });
+  return bridges.filter((b) => b.edge && (b.length <= ROOM_DOORWAY || !faces[b.edge.face].room || !faces[b.edge.back.face].room));
 }
+
+const within = (p, ring) => ring.reduce((inside, a, i) => {
+  const b = ring[(i + 1) % ring.length];
+  return (a.y > p.y) !== (b.y > p.y) && p.x < a.x + ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) ? !inside : inside;
+}, false);
 
 // One end of a wall: the point where its centre line ends, and its two corners there,
 // seen from the end into the wall.
@@ -227,22 +249,108 @@ function shapeEnd(g, k, segs) {
   return { at: x, left: l, right: r };
 }
 
+// The room inside a face: { polygon, area (mm2), label (a point well inside), edges }.
+// edges names the walls it is between, and on which side of each it is.
+function roomOf(face, nodes) {
+  const sides = face.run.map((e) => {
+    const { g, way } = e.walls[0] || e.gap;
+    const off = (g.side + way) * (g.t / 2); // the room is on side `way` of the wall
+    return { p: add(g.a, g.n, off), g, off, u: { x: g.u.x * way, y: g.u.y * way }, end: nodes[e.to] };
+  });
+  const on = (s, node) => add(s.p, s.g.u, dot(sub(node, s.p), s.g.u));
+  const polygon = sides.flatMap((s, i) => {
+    const next = sides[(i + 1) % sides.length];
+    const x = meet(s.p, s.u, next.p, next.u);
+    if (x) return [x];
+    const [a, b] = [on(s, s.end), on(next, s.end)];
+    return dist(a, b) <= TOUCH ? [] : [a, b]; // straight on, past a step in the wall, or round the end of one
+  });
+  if (polygon.length < 3) return null;
+  let area = 0;
+  let c = { x: 0, y: 0 };
+  polygon.forEach((p, i) => {
+    const q = polygon[(i + 1) % polygon.length];
+    const k = cross(p, q);
+    area += k / 2;
+    c = add(c, add(p, q), k);
+  });
+  if (area < 1e6) return null; // under 1 m2: a shaft or a thick pillar, and no room to scan2cad either
+  c = { x: c.x / (6 * area), y: c.y / (6 * area) };
+  const edges = [...new Set(face.run.flatMap((e) => e.walls.map(({ g, way }) => `${g.line.id}${way > 0 ? '+' : '-'}`)))].sort();
+  return { polygon, area, label: labelPoint(polygon, c), edges };
+}
+
+// The middle of the area if that is inside it, as in most rooms; else the point farthest
+// from the walls, out of a grid.
+function labelPoint(polygon, centre) {
+  const clear = (p) => (within(p, polygon) ? Math.min(...polygon.map((a, i) => {
+    const v = sub(polygon[(i + 1) % polygon.length], a);
+    const k = Math.max(0, Math.min(1, dot(sub(p, a), v) / (dot(v, v) || 1)));
+    return dist(p, add(a, v, k));
+  })) : -1);
+  const [x0, x1, y0, y1] = ['x', 'y'].flatMap((k) => [Math.min(...polygon.map((p) => p[k])), Math.max(...polygon.map((p) => p[k]))]);
+  if (clear(centre) > Math.min(x1 - x0, y1 - y0) / 8) return centre;
+  let best = { p: centre, d: clear(centre) };
+  for (let i = 1; i < 14; i++) {
+    for (let j = 1; j < 14; j++) {
+      const p = { x: x0 + ((x1 - x0) * i) / 14, y: y0 + ((y1 - y0) * j) / 14 };
+      const d = clear(p);
+      if (d > best.d + TOUCH) best = { p, d };
+    }
+  }
+  return best.p;
+}
+
+// Give each named room its name: the one whose walls are most like those the name was
+// given to. Returns the names in the order of `rooms`, null where there is none.
+export function namesOf(sketch, rooms) {
+  const names = rooms.map(() => null);
+  const pairs = sketch.rooms.flatMap((name) => rooms.map((r, i) => {
+    const both = name.edges.filter((e) => r.edges.includes(e)).length;
+    return { name, i, score: both / (name.edges.length + r.edges.length - both) };
+  }));
+  pairs.filter((p) => p.score >= 0.5).sort((p, q) => q.score - p.score || rooms[q.i].area - rooms[p.i].area).forEach((p) => {
+    if (!names[p.i] && !names.includes(p.name)) names[p.i] = p.name;
+  });
+  return names;
+}
+
+// The room point p is in, or null.
+export function roomAt(rooms, p) {
+  return rooms.find((r) => within(p, r.polygon)) || null;
+}
+
+// Everything the walls make: { walls, rooms, openings, gaps }. See wallsOf, roomOf and
+// openingsOf (openings.js); gaps are the doorways left open.
+export function planLayout(sketch) {
+  const { walls, segs, nodes, bridges } = buildWalls(sketch);
+  const rooms = trace(segs, nodes, bridges).faces.filter((f) => f.room).map((f) => roomOf(f, nodes)).filter(Boolean);
+  return { walls, rooms, openings: openingsOf(sketch, walls), gaps: bridges };
+}
+
 // All walls of the sketch, in sketch coordinates: [{ id, thickness, exterior, side,
 // line ('inside' | 'middle' | 'outside' | 'side': what the sketch line is of the wall),
-// a, b (centre line), shape (its four corners, always the same way round) }].
+// a, b (centre line), shape (its four corners, always the same way round),
+// start, u, n, length (the sketch line: its p1, direction, normal), outward, middle (how
+// far along n the wall's middle is from the line) }].
 // A wall whose thickness can't be worked out is left out.
 export function wallsOf(sketch) {
+  return buildWalls(sketch).walls;
+}
+
+function buildWalls(sketch) {
   const scope = sketch.paramScope();
   const segs = sketch.lines().filter((l) => l.wall && sketch.lineLength(l) > TOUCH).map((l) => {
     const t = thicknessOf(sketch, l, scope);
     return t ? segment(sketch, l, t) : null;
   }).filter(Boolean);
-  findOutside(segs, connect(segs));
+  const nodes = connect(segs);
+  const bridges = findOutside(segs, nodes);
   segs.forEach((g) => {
     g.side = g.line.wall.side ?? g.outward;
     g.shift = { x: (g.n.x * g.side * g.t) / 2, y: (g.n.y * g.side * g.t) / 2 };
   });
-  return segs.map((g) => {
+  const walls = segs.map((g) => {
     let [p, q] = [shapeEnd(g, 0, segs), shapeEnd(g, 1, segs)];
     if (dot(sub(q.at, p.at), g.u) <= TOUCH) { // so short that its corners pass each other
       const flat = (at) => ({ at, left: add(at, g.n, g.t / 2), right: add(at, g.n, -g.t / 2) });
@@ -259,8 +367,15 @@ export function wallsOf(sketch) {
       a: p.at,
       b: q.at,
       shape: [p.right, q.left, q.right, p.left],
+      start: g.a,
+      u: g.u,
+      n: g.n,
+      length: g.len,
+      outward: g.outward,
+      middle: (g.side * g.t) / 2,
     };
   });
+  return { walls, segs, nodes, bridges };
 }
 
 // The thickness of a wall in mm, or null when its expression has no usable value.
@@ -281,14 +396,59 @@ export function outerLines(sketch) {
   return new Map(segs.map((g) => [g.line.id, g.outward]));
 }
 
-// The sketch as scan2cad takes it: mm with y up, walls by their centre lines, and
-// everything else as plain linework. Returns { walls, lines } or { error }.
+// Close the doorways that were left open: the walls on either side become one wall with an
+// opening in it, or a wall goes on to the one it stops in front of. `parts` are walls by id:
+// { a, b, thickness, exterior, openings }; the openings know their place by `centre`.
+function closeGaps(parts, gaps) {
+  const unit = (p, q) => { const d = dist(p, q); return { x: (q.x - p.x) / d, y: (q.y - p.y) / d }; };
+  const plain = (p, q) => ({ kind: 'opening', centre: { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }, width: dist(p, q) });
+  for (const { g, way, other, h } of gaps) {
+    const one = parts.get(g.line.id);
+    const two = parts.get((other || h).line.id);
+    if (!one || !two || one === two) continue;
+    const u = { x: g.u.x * way, y: g.u.y * way }; // from the wall into the gap
+    const ahead = (p, q) => dot(sub(q, p), u) > 0;
+    const [far, end] = ahead(one.a, one.b) ? [one.a, one.b] : [one.b, one.a];
+    if (other) {
+      const [start, last] = ahead(two.a, two.b) ? [two.a, two.b] : [two.b, two.a];
+      if (Math.abs(one.thickness - two.thickness) > TOUCH || Math.abs(cross(u, sub(start, end))) > TOUCH) continue;
+      const whole = {
+        ...one, a: far, b: last, exterior: one.exterior || two.exterior, openings: [...one.openings, ...two.openings, plain(end, start)],
+      };
+      parts.forEach((p, id) => { if (p === one || p === two) parts.set(id, whole); });
+    } else {
+      const v = unit(two.a, two.b);
+      const x = meet(end, u, two.a, v);
+      const near = x && add(x, u, -two.thickness / 2 / Math.abs(cross(u, v)));
+      if (!x || !ahead(end, near)) continue;
+      one.a = far;
+      one.b = x;
+      if (dist(end, near) >= 100) one.openings = [...one.openings, plain(end, near)];
+    }
+  }
+  return [...new Set(parts.values())];
+}
+
+// The sketch as scan2cad takes it: mm with y up, walls by their centre lines, doors and
+// windows by their distance from the wall's start, room names, and everything else as
+// plain linework. Returns { walls, openings, rooms, lines } or { error }.
 export function planOf(sketch) {
   if (!sketch.lines().some((l) => l.wall)) return { error: 'There are no walls yet. Select lines and press Wall.' };
   if (!sketch.mmPerPx) return { error: 'The sketch has no scale yet. Dimension one length you know first.' };
-  const walls = wallsOf(sketch);
+  const { walls, rooms, openings, gaps } = planLayout(sketch);
   const bad = sketch.lines().find((l) => l.wall && !thicknessOf(sketch, l));
   if (bad) return { error: `A wall's thickness, ${bad.wall.expr}, can't be worked out. Give it a new one.` };
+  const lost = openings.find((p) => !p.fits);
+  if (lost) return { error: `A ${KINDS[lost.opening.kind].label.toLowerCase()} has no room in its wall. It is red on the board: move it, or make it narrower.` };
+  const parts = new Map(walls.map((w) => [w.id, { ...w, openings: [] }]));
+  openings.forEach(({ opening: o, wall: w, s, width }) => {
+    const way = o.hinge === 'p2' ? 1 : -1;
+    parts.get(w.id).openings.push({
+      kind: o.kind, centre: add(add(w.start, w.u, s), w.n, w.middle), width, hinge: { x: w.u.x * way, y: w.u.y * way }, swing: { x: w.n.x * o.swing, y: w.n.y * o.swing },
+    });
+  });
+  const whole = closeGaps(parts, gaps);
+  const mm = (v) => Number(v.toFixed(3));
   const out = (p) => [Number(p.x.toFixed(3)), Number((-p.y).toFixed(3))];
   const curve = (e, from, to) => {
     const c = sketch.point(e.c);
@@ -299,7 +459,19 @@ export function planOf(sketch) {
     });
   };
   return {
-    walls: walls.map((w) => ({ a: out(w.a), b: out(w.b), thickness: Number(w.thickness.toFixed(3)), exterior: w.exterior })),
+    walls: whole.map((w) => ({ a: out(w.a), b: out(w.b), thickness: mm(w.thickness), exterior: w.exterior })),
+    openings: whole.flatMap((w, i) => w.openings.map((o) => {
+      const v = sub(w.b, w.a);
+      return {
+        wall: i,
+        kind: o.kind,
+        at: mm(dot(sub(o.centre, w.a), v) / dist(w.a, w.b)),
+        width: mm(o.width),
+        // On the board y points down, so what is right of a -> b here is left of it there.
+        ...(o.kind === 'door' ? { swing: cross(v, o.swing) < 0 ? 1 : -1, hinge_at_start: dot(v, o.hinge) < 0 } : {}),
+      };
+    })),
+    rooms: namesOf(sketch, rooms).flatMap((r, i) => (r ? [{ name: r.name, at: out(rooms[i].label) }] : [])),
     lines: [
       ...sketch.lines().filter((l) => !l.wall).map((l) => [out(sketch.point(l.p1)), out(sketch.point(l.p2))]),
       ...sketch.circles().map((e) => curve(e, 0, 2 * Math.PI)),

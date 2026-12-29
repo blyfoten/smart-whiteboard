@@ -14,8 +14,10 @@ import { getMode } from '../modes.js';
 import {
   getCadSelection, selectionDetails, applyConstraint, removeAxisFromSelection,
   toggleWalls, editWallThickness, cycleWallLine,
+  startOpening, editOpeningWidth, editOpeningPosition, cycleOpeningKind, flipDoor, endName,
   addDimension, deleteCadSelection, clearCadSelection, onCadChanged, formatValue, scenePoint, sceneRadius,
 } from './cad-mode.js';
+import { KINDS } from './openings.js';
 
 let menuEl = null;
 let onAfterRender = null;
@@ -79,6 +81,7 @@ function selectionBounds(d) {
       grow(ctr.x + sceneRadius(c), ctr.y + sceneRadius(c));
     }
   });
+  d.openings.forEach((p) => p.box.forEach((c) => grow(c.x / d.sketch.mmPerPx, c.y / d.sketch.mmPerPx)));
   return minX === Infinity ? null : { minX, minY, maxX, maxY };
 }
 
@@ -120,6 +123,24 @@ function selectionLabel(d) {
   return parts.join(' + ');
 }
 
+// The menu for selected doors and windows.
+function openingButtons(row, placed) {
+  const [{ opening: o, wall, fits }, ...others] = placed;
+  const one = !others.length;
+  row.appendChild(button(one ? `${KINDS[o.kind].icon} ${KINDS[o.kind].label}` : `${placed.length} openings`,
+    'Door, window, sliding door, garage door or plain opening. Click to change.', () => run(cycleOpeningKind)));
+  row.appendChild(button(`↔ ${one ? o.width : 'Width'}`, 'Width of the opening', () => run(() => editOpeningWidth())));
+  if (one) {
+    row.appendChild(button(o.from === 'mid' ? 'In the middle' : `${o.gap} from ${endName(wall, o.from)}`,
+      'Place along the wall', () => run(() => editOpeningPosition())));
+  }
+  if (placed.every((p) => p.opening.kind === 'door')) {
+    row.appendChild(button('⇄ Hinges', 'Hang the door on the other side', () => run(() => flipDoor('hinge'))));
+    row.appendChild(button('⇅ Swing', 'Let the door open the other way', () => run(() => flipDoor('swing'))));
+  }
+  if (one && !fits) flash('This does not fit in its wall any more. Move it, or make it narrower.');
+}
+
 function buildMenu() {
   const d = selectionDetails();
   const nLines = d.lines.length;
@@ -131,6 +152,14 @@ function buildMenu() {
   const row = document.createElement('div');
   row.className = 'cm-row';
   menuEl.appendChild(row);
+
+  if (d.openings.length) {
+    document.body.appendChild(menuEl);
+    openingButtons(row, d.openings);
+    row.appendChild(button('🗑', 'Delete (Del)', () => deleteCadSelection(), 'cm-del'));
+    row.appendChild(button('✕', 'Dismiss (Esc)', () => clearCadSelection(), 'cm-close'));
+    return;
+  }
 
   const label = document.createElement('span');
   label.className = 'cm-label';
@@ -193,6 +222,10 @@ function buildMenu() {
       const where = { inside: 'inside of wall', middle: 'middle of wall', outside: 'outside of wall', side: 'one side of wall' };
       row.appendChild(button(`Line: ${where[d.walls.line] || 'differs'}`,
         'What the line, and so its length, is measured along. Click to change.', () => run(cycleWallLine)));
+      if (nLines === 1) {
+        row.appendChild(button('🚪 Door', 'Put a door here in the wall', () => run(() => startOpening('door'))));
+        row.appendChild(button('🪟 Window', 'Put a window here in the wall', () => run(() => startOpening('window'))));
+      }
     }
   }
 

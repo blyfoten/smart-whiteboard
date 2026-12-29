@@ -22,7 +22,7 @@ import { appendToOutput } from './output.js';
 import {
   cadApiSketchChain, cadApiSketchCircle, cadApiSketchArc, cadApiConstrain, cadApiDimension,
   cadApiSetParam, cadApiDelete, cadApiSummary, cadApiOffset, cadApiWalls,
-  cadApiLength, cadApiScale, cadApiFit,
+  cadApiLength, cadApiScale, cadApiFit, cadApiOpening, cadApiNameRoom,
 } from './cad/cad-mode.js';
 
 const STROKE = 'black';
@@ -1144,6 +1144,8 @@ export async function executeAction(name, args = {}) {
             ...(e.type === 'arc' ? { startAngleDeg: round1(e.startAngleDeg), endAngleDeg: round1(e.endAngleDeg) } : {}),
           })),
         ...(s.walls.length ? { walls: s.walls.map((w) => ({ ...w, thicknessMm: round1(w.thicknessMm) })) } : {}),
+        ...(s.openings.length ? { openings: s.openings.map((o) => openingForVoice(canvas, o)) } : {}),
+        ...(s.rooms.length ? { rooms: roomsForVoice(canvas, s.rooms) } : {}),
         constraints: s.constraints,
         params: s.params,
         degreesOfFreedom: s.degreesOfFreedom,
@@ -1173,6 +1175,18 @@ export async function executeAction(name, args = {}) {
     case 'cad_set_param': {
       const res = cadApiSetParam(args.name, args.value, args.remove === true);
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
+    }
+    case 'cad_opening': {
+      const res = cadApiOpening({
+        id: args.openingId, kind: args.kind, wallId: args.wallId, width: args.width,
+        at: args.x != null && args.y != null ? pctToScene(canvas, num(args.x), num(args.y)) : null,
+        distance: args.distance, fromEnd: args.fromEnd, hinge: args.hinge, opens: args.opens,
+      });
+      return res.error ? { ok: false, message: res.error } : { ...openingForVoice(canvas, res), ...cadStatusOf() };
+    }
+    case 'cad_name_room': {
+      const res = cadApiNameRoom(pctToScene(canvas, num(args.x, 50), num(args.y, 50)), args.name);
+      return res.error ? { ok: false, message: res.error } : { ok: true, rooms: roomsForVoice(canvas, res.rooms) };
     }
     case 'cad_delete': {
       const res = cadApiDelete(args.ids);
@@ -1220,6 +1234,24 @@ function realRect(canvas, args) {
   const failed = dims.find((d) => d.error);
   if (failed) return { ok: false, message: failed.error, ...res };
   return { ...res, dimIds: dims.map((d) => d.id), ...cadStatusOf() };
+}
+
+function centreForVoice(canvas, center) {
+  const p = sceneToPct(canvas, center.x, center.y);
+  return { x: round1(p.x), y: round1(p.y) };
+}
+
+function openingForVoice(canvas, o) {
+  return {
+    ...o,
+    widthMm: round1(o.widthMm),
+    center: centreForVoice(canvas, o.center),
+    distanceMm: Object.fromEntries(Object.entries(o.distanceMm).map(([end, mm]) => [end, round1(mm)])),
+  };
+}
+
+function roomsForVoice(canvas, rooms) {
+  return rooms.map((r) => ({ name: r.name, areaM2: round1(r.areaM2), center: centreForVoice(canvas, r.center) }));
 }
 
 // Post-operation sketch health for cad_* tool results: did the solver keep up,
