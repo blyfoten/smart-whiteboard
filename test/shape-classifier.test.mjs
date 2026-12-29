@@ -3,8 +3,21 @@
 import assert from 'node:assert';
 import { classifyStroke } from '../src/shape-classifier.js';
 
+// Repeatable stand-in for Math.random (mulberry32). With real randomness about
+// one run in 200 drew an unlucky wobble and failed. Every check starts from the
+// same seed, so adding or moving one does not change the others' strokes.
+let seed = 0;
+function random() {
+  seed = (seed + 0x6d2b79f5) >>> 0;
+  let t = seed;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
 let passed = 0;
 function check(name, fn) {
+  seed = 1;
   try {
     fn();
     passed++;
@@ -16,7 +29,7 @@ function check(name, fn) {
 }
 
 // ---- synthetic stroke generators (with a little jitter) ----
-const jitter = (v, amt = 2) => v + (Math.random() - 0.5) * amt;
+const jitter = (v, amt = 2) => v + (random() - 0.5) * amt;
 
 function line(a, b, n = 30) {
   return Array.from({ length: n + 1 }, (_, i) => {
@@ -325,7 +338,7 @@ check('shallow bend stays a line (not an arc)', () => {
 check('scribble stays ink, not an arc', () => {
   const pts = [];
   for (let i = 0; i <= 40; i++) {
-    pts.push({ x: 80 + i * 4, y: 150 + Math.sin(i * 1.7) * 35 + (Math.random() - 0.5) * 20 });
+    pts.push({ x: 80 + i * 4, y: 150 + Math.sin(i * 1.7) * 35 + (random() - 0.5) * 20 });
   }
   assert.notEqual(classifyStroke(pts)?.type, 'arc');
 });
@@ -339,7 +352,7 @@ check('scribble / handwriting → null (stays ink)', () => {
   // A messy zig-zag that is neither straight, closed, nor a clean primitive.
   const pts = [];
   for (let i = 0; i <= 40; i++) {
-    pts.push({ x: 80 + i * 4, y: 150 + Math.sin(i * 1.7) * 35 + (Math.random() - 0.5) * 20 });
+    pts.push({ x: 80 + i * 4, y: 150 + Math.sin(i * 1.7) * 35 + (random() - 0.5) * 20 });
   }
   assert.equal(classifyStroke(pts), null);
 });
