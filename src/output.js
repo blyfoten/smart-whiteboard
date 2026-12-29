@@ -2,13 +2,32 @@
 // Owns the "Solution Output" panel: appending result cards, clearing, and the
 // mobile collapse toggle.
 
+// Messages are written as small bits of HTML around text that comes from elsewhere
+// (an equation read from the board, an error, a tool's name), so only plain
+// formatting is let through. A template is inert: nothing in it loads or runs.
+const FORMATTING = new Set(['B', 'I', 'BR', 'CODE', 'PRE', 'SPAN', 'TABLE', 'TBODY', 'TR', 'TH', 'TD']);
+const ATTRIBUTES = new Set(['style', 'class', 'border', 'cellpadding', 'colspan']);
+
+function formatted(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  template.content.querySelectorAll('*').forEach((el) => {
+    if (!FORMATTING.has(el.tagName)) {
+      el.replaceWith(document.createTextNode(el.textContent));
+      return;
+    }
+    [...el.attributes].forEach((a) => { if (!ATTRIBUTES.has(a.name)) el.removeAttribute(a.name); });
+  });
+  return template.content;
+}
+
 export function appendToOutput(content, isError = false) {
   const outputContent = document.getElementById('output-content');
   if (!outputContent) return;
 
   const resultBlock = document.createElement('div');
   resultBlock.className = isError ? 'result-block error-block' : 'result-block';
-  resultBlock.innerHTML = content;
+  resultBlock.appendChild(formatted(content));
 
   const timestamp = document.createElement('div');
   timestamp.style.fontSize = '11px';

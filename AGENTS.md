@@ -12,7 +12,7 @@ for the online code agent.
 - **Rebuild after touching `src/`.** The browser loads `public/dist/bundle.js`;
   source edits alone change nothing for the user.
 - **Run `npm test` before committing.** Plain Node checks, no framework.
-- **Fabric is v6**: named imports (`import { Canvas } from 'fabric'`), never
+- **Fabric is v7**, with the defaults in `src/fabric-defaults.js`: named imports (`import { Canvas } from 'fabric'`), never
   `fabric.X`.
 - **Conventional commits** (`feat:`, `fix:`, `refactor:`), small diffs.
 - **Write like the file around you.** Comments explain *why*, not *what*.

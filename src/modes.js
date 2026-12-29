@@ -397,12 +397,12 @@ export function initModes(canvas) {
   let _marqueeStartY = null;
   canvas.on('mouse:down', (opt) => {
     if (_mode !== 'select') { _marqueeStartY = null; return; }
-    _marqueeStartY = canvas.getPointer(opt.e).y;
+    _marqueeStartY = canvas.getScenePoint(opt.e).y;
   });
   canvas.on('mouse:move', (opt) => {
     // Only while an actual marquee is being dragged (not moving/resizing a shape).
     if (_marqueeStartY === null || canvas._currentTransform || !canvas._groupSelector) return;
-    canvas.selectionFullyContained = canvas.getPointer(opt.e).y > _marqueeStartY;
+    canvas.selectionFullyContained = canvas.getScenePoint(opt.e).y > _marqueeStartY;
   });
   canvas.on('mouse:up', () => { _marqueeStartY = null; });
 

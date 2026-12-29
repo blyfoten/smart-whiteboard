@@ -1,5 +1,6 @@
 // src/index.js — thin orchestrator
 
+import './fabric-defaults.js';
 import { getCanvas, resizeCanvas } from './canvas.js';
 import { initializeSpeechRecognition } from './speech.js';
 import { initializeModelSelectionUI, setupCanvasEventListeners, initializeEventListeners } from './ui.js';
@@ -32,7 +33,8 @@ function handleCommand(command) {
   const canvas = getCanvas();
   if (command.includes('clear') && canvas) {
     canvas.clear();
-    canvas.setBackgroundColor('white', canvas.renderAll.bind(canvas));
+    canvas.backgroundColor = 'white';
+    canvas.requestRenderAll();
   } else if (command.includes('solve equation')) {
     solveEquation();
   } else {

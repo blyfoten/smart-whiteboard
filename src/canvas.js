@@ -153,8 +153,7 @@ export function resizeCanvas(canvas) {
 
   const width = container.clientWidth;
   const height = container.clientHeight;
-  canvas.setWidth(width);
-  canvas.setHeight(height);
+  canvas.setDimensions({ width, height });
   canvas.renderAll();
 }
 

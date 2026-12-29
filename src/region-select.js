@@ -43,7 +43,7 @@ export function startRegionSelect(onComplete) {
   };
 
   function onDown(opt) {
-    const p = canvas.getPointer(opt.e);
+    const p = canvas.getScenePoint(opt.e);
     start = { x: p.x, y: p.y };
     rect = new Rect({
       left: p.x, top: p.y, width: 0, height: 0,
@@ -55,7 +55,7 @@ export function startRegionSelect(onComplete) {
 
   function onMove(opt) {
     if (!start || !rect) return;
-    const p = canvas.getPointer(opt.e);
+    const p = canvas.getScenePoint(opt.e);
     rect.set({
       left: Math.min(start.x, p.x), top: Math.min(start.y, p.y),
       width: Math.abs(p.x - start.x), height: Math.abs(p.y - start.y),

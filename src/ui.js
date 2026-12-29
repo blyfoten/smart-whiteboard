@@ -121,7 +121,7 @@ export function setupCanvasEventListeners() {
     // Unless the first click was a poke that selected a shape — then the
     // double-click was aimed at that shape, not at empty board.
     if (consumePokeSelection()) return;
-    const pointer = canvas.getPointer(options.e);
+    const pointer = canvas.getScenePoint(options.e);
     const text = new IText('', {
       left: pointer.x,
       top: pointer.y,
