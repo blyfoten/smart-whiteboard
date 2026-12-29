@@ -22,6 +22,7 @@ const EXTRA_PROPS = ['id', '_isShape', '_isGraph', '_isExtracted', '_isSteps', '
 
 let _timer = null;
 let _suspend = false;
+let _full = false; // the last save failed because the browser's storage is full
 const _listeners = [];
 const _extensions = [];
 
@@ -126,18 +127,36 @@ function snapshot(canvas) {
 
 // --- save ---
 
+// Returns false when there was no room; the board is then as it was last saved.
 export function saveCurrent() {
   const canvas = getCanvas();
-  if (!canvas) return;
+  if (!canvas) return true;
   let id = getCurrentBoardId();
   if (!id) id = createBoard('Untitled');
-  localStorage.setItem(DATA_PREFIX + id, snapshot(canvas));
   const list = readList();
   const entry = list.find((b) => b.id === id);
-  if (entry) {
+  if (!entry) return true; // just deleted
+  const wasFull = _full;
+  try {
+    localStorage.setItem(DATA_PREFIX + id, snapshot(canvas));
     entry.updatedAt = Date.now();
     writeList(list);
+    _full = false;
+  } catch (e) {
+    console.error('Saving the board failed:', e.message);
+    _full = true;
   }
+  if (_full !== wasFull) emitChanged();
+  return !_full;
+}
+
+export function isStorageFull() {
+  return _full;
+}
+
+// Leaving a board that could not be saved would lose what is on it.
+function mayLeave() {
+  return saveCurrent() || window.confirm('The latest changes to this board could not be saved, because the browser has no more room. Leave it anyway and lose them?');
 }
 
 export function scheduleAutosave() {
@@ -172,6 +191,7 @@ export function deleteBoard(id) {
   list = list.filter((b) => b.id !== id);
   writeList(list);
   localStorage.removeItem(DATA_PREFIX + id);
+  if (_full) saveCurrent(); // there is room now
   emitChanged();
 }
 
@@ -234,13 +254,13 @@ export async function loadBoard(id) {
 
 // Save the current board, then switch to another.
 export async function switchToBoard(id) {
-  saveCurrent();
+  if (!mayLeave()) return;
   await loadBoard(id);
 }
 
-// Create a new blank board and switch to it.
+// Create a new blank board and switch to it. Returns null if the user stays on this one.
 export async function newBoard() {
-  saveCurrent();
+  if (!mayLeave()) return null;
   const id = createBoard();
   _suspend = true;
   try {

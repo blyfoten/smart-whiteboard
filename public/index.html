@@ -185,7 +185,7 @@
     .sub-range { width: 80px; }
     /* Push the boards panel down while the sub-toolbar is open. */
     #container.subbar-open #boards-panel { top: 90px; }
-    #container.subbar-open #cad-panel { top: 90px; }
+    #container.subbar-open #cad-panel, #container.subbar-open #plan-panel { top: 90px; }
 
     /* CAD context menu — floats beside the current CAD selection */
     #cad-menu {
@@ -213,7 +213,7 @@
     /* CAD mode: toolbar status + the sketch panel (params / constraints) */
     .cad-toolbar-status { font-size: 12px; }
     .cad-feedback { font-size: 12px; color: #c92a2a; }
-    #cad-panel {
+    #cad-panel, #plan-panel {
       position: absolute;
       top: 52px;
       right: 0;
@@ -228,7 +228,17 @@
       padding: 8px 10px;
       font-size: 13px;
     }
-    #cad-panel.hidden { display: none; }
+    #cad-panel.hidden, #plan-panel.hidden { display: none; }
+    .plan-status { font-size: 12px; margin: 8px 0; }
+    .plan-note { color: #666; margin-top: 4px; }
+    .plan-row {
+      display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px; margin-bottom: 4px;
+      text-align: left; border: 1px solid #ddd; border-radius: 5px; background: #fff; cursor: pointer;
+    }
+    .plan-row:hover { background: #eef3f6; }
+    .plan-row img { width: 56px; height: 42px; object-fit: contain; flex: none; }
+    .plan-row b { display: block; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+    .plan-row small { color: #666; }
     .cad-panel-header { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 6px; }
     .cad-status { font-size: 12px; color: #666; margin-bottom: 8px; }
     .cad-status-good { color: #2b8a3e; }
@@ -269,6 +279,7 @@
       padding: 8px 10px;
       border-bottom: 1px solid #e3e3e3;
     }
+    .boards-full { padding: 8px 10px; font-size: 12px; color: #c92a2a; }
     .boards-title { font-weight: 600; font-size: 14px; flex: 1; }
     #boards-collapse, #boards-new {
       width: 26px; height: 26px; padding: 0; font-size: 15px; line-height: 1;

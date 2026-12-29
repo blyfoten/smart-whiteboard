@@ -16,7 +16,7 @@ import { getCurrentModel } from './ui.js';
 import { buildPoly, withArrowhead } from './shapes.js';
 import { snapPointToShapes, toTargetLocal } from './edge-snap.js';
 import { suspend as historySuspend, change, pushComposite } from './history.js';
-import { boardView, visibilityProblem } from './board-view.js';
+import { boardView, freeArea, visibilityProblem } from './board-view.js';
 import { buildConnector, lineEnds, persistentId, aimHead, placeLineLabel } from './connectors.js';
 import { appendToOutput } from './output.js';
 import {
@@ -1193,10 +1193,7 @@ export async function executeAction(name, args = {}) {
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
     case 'cad_fit_view': {
-      const { free } = boardView();
-      const c = pctToScene(canvas, free.cx, free.cy);
-      const size = pctLen(canvas, free.width * 0.85, free.height * 0.85);
-      return cadApiFit(c, size) ? { ok: true, ...cadStatusOf() } : { ok: false, message: 'there is no CAD sketch with a scale yet' };
+      return cadApiFit(freeArea()) ? { ok: true, ...cadStatusOf() } : { ok: false, message: 'there is no CAD sketch with a scale yet' };
     }
     case 'cad_offset': {
       const res = cadApiOffset(args.entityIds, args.distance, args.side);

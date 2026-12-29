@@ -38,6 +38,8 @@
 // solver does not know them. A line is a wall when it has `wall` (see walls.js),
 // `openings` hang on such lines (see openings.js), and `rooms` holds the names given to
 // rooms: { id, name, edges }, where edges says which walls the room is between.
+// `scan` is the picture of an existing plan under the sketch: { src, x, y, width, height,
+// hidden }, in sketch units. It is locked: only the scale and the view move it.
 
 import { evaluateExpression, isLiteral } from './expr.js';
 import { countFreedoms } from './solver.js';
@@ -113,6 +115,7 @@ export class Sketch {
     this.constraints = [];  // see table above
     this.openings = [];     // doors and windows, see openings.js
     this.rooms = [];        // names of rooms, see walls.js
+    this.scan = null;       // the picture under the sketch; replaced, never changed
     this.params = [];       // { name, expr } — ordered, later ones may use earlier
     this.mmPerPx = null;    // null: no real size yet, coordinates are board pixels
     this._nextId = 1;
@@ -230,7 +233,7 @@ export class Sketch {
     if (!ent) return;
     this.entities = this.entities.filter((e) => e.id !== id);
     this.openings = this.openings.filter((o) => o.line !== id);
-    if (!this.entities.length) this.mmPerPx = null; // nothing left that has a size
+    if (!this.entities.length && !this.scan) this.mmPerPx = null; // nothing left that has a size
     this.constraints = this.constraints.filter((c) => !this._refsEntity(c, ent));
     this._dropOffsetPairs((q) => q.line !== id);
     const used = new Set();
@@ -393,6 +396,10 @@ export class Sketch {
     if (this.mmPerPx || !(mmPerPx > 0) || !Number.isFinite(mmPerPx)) return false;
     this.points.forEach((p) => { p.x *= mmPerPx; p.y *= mmPerPx; });
     this.radiused().forEach((e) => { e.r *= mmPerPx; });
+    if (this.scan) {
+      const { x, y, width, height } = this.scan;
+      this.scan = { ...this.scan, x: x * mmPerPx, y: y * mmPerPx, width: width * mmPerPx, height: height * mmPerPx };
+    }
     const factor = Number(mmPerPx.toPrecision(9));
     this.constraints.forEach((c) => {
       if (c.type === 'fix') {
@@ -413,6 +420,7 @@ export class Sketch {
   setView(mmPerPx, dx, dy) {
     this.mmPerPx = mmPerPx;
     this.points.forEach((p) => { p.x += dx; p.y += dy; });
+    if (this.scan) this.scan = { ...this.scan, x: this.scan.x + dx, y: this.scan.y + dy };
     this.constraints.forEach((c) => { if (c.type === 'fix') { c.x += dx; c.y += dy; } });
   }
 
@@ -474,6 +482,7 @@ export class Sketch {
       constraints: this.constraints.map((c) => ({ ...c })),
       openings: this.openings.map((o) => ({ ...o })),
       rooms: this.rooms.map((r) => ({ ...r })),
+      ...(this.scan ? { scan: this.scan } : {}),
       params: this.params.map((p) => ({ ...p })),
       mmPerPx: this.mmPerPx,
       nextId: this._nextId,
@@ -488,6 +497,7 @@ export class Sketch {
     s.constraints = (data.constraints || []).map((c) => ({ ...c }));
     s.openings = (data.openings || []).map((o) => ({ ...o }));
     s.rooms = (data.rooms || []).map((r) => ({ ...r }));
+    s.scan = data.scan && data.scan.src ? data.scan : null;
     s.params = (data.params || []).map((p) => ({ ...p }));
     s.mmPerPx = data.mmPerPx > 0 && Number.isFinite(data.mmPerPx) ? data.mmPerPx : null;
     s._nextId = data.nextId || 1;

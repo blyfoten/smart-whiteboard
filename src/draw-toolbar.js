@@ -15,10 +15,11 @@ import {
 } from './draw-settings.js';
 import {
   applyConstraint, addDimension, toggleWalls, getSketch, getSolveStatus, onCadChanged,
-  startOpening, getPlacing,
+  startOpening, getPlacing, toggleScan,
 } from './cad/cad-mode.js';
 import { toggleCadPanel } from './cad/cad-panel.js';
 import { exportPlan } from './cad/plan-export.js';
+import { togglePlanPanel } from './cad/open-plan.js';
 
 const LINE_STYLES = [
   { key: 'solid', label: '—', title: 'Solid line' },
@@ -153,6 +154,8 @@ function cadRow() {
   cmd('📏', 'Dimension: line length, point distance, circle radius, or angle between two lines — accepts parameter expressions', () => addDimension());
 
   group.appendChild(el('span', 'sub-label', 'Plan'));
+  cmd('📂 Open plan', 'Go on drawing in an existing plan: a scan, photo, PDF or saved plan', () => togglePlanPanel());
+  cmd('🖼️ Scan', 'Show or hide the picture under the plan', toggleScan).dataset.scan = '';
   cmd('🧱 Walls', 'Make the selected lines walls, or all lines if none are selected', toggleWalls);
   cmd('🚪 Door', 'Put a door in a wall: tap the wall, or draw along it', () => startOpening('door')).dataset.opening = 'door';
   cmd('🪟 Window', 'Put a window in a wall: tap the wall, or draw along it', () => startOpening('window')).dataset.opening = 'window';
@@ -186,6 +189,7 @@ function cadRow() {
   hint.id = 'cad-toolbar-hint';
   group.appendChild(hint);
   group.appendChild(feedback);
+  updateScanChip(group);
   return group;
 }
 
@@ -197,9 +201,18 @@ function _updateCadStatus() {
   const placing = getPlacing();
   const hint = document.getElementById('cad-toolbar-hint');
   if (hint) hint.textContent = placing.hint;
+  updateScanChip(document);
   document.querySelectorAll('#sub-toolbar [data-opening]').forEach((chip) => {
     chip.classList.toggle('active', chip.dataset.opening === placing.kind);
   });
+}
+
+function updateScanChip(root) {
+  const chip = root.querySelector('[data-scan]');
+  const { scan } = getSketch();
+  if (!chip) return;
+  chip.hidden = !scan;
+  chip.classList.toggle('active', !!scan && !scan.hidden);
 }
 
 function _updateCadStatusEl(status) {

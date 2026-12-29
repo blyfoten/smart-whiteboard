@@ -19,7 +19,7 @@
 // (the "stray dot" a tap leaves) selects entities/dimensions for the toolbar's
 // constraint buttons. Point-dragging happens in Select mode (or held Space).
 
-import { Line as FabricLine, Circle as FabricCircle, Path as FabricPath, FabricText } from 'fabric';
+import { Line as FabricLine, Circle as FabricCircle, Path as FabricPath, FabricText, FabricImage } from 'fabric';
 import { classifyStroke, pathToPoints, MIN_SIZE } from '../shape-classifier.js';
 import { pointerSlop } from '../pointer.js';
 import { Sketch } from './sketch.js';
@@ -46,6 +46,7 @@ const COLOR = {
   room: '#495057',
 };
 
+const SCAN_OPACITY = 0.4;
 const POINT_R = 4;
 const HIT_POINT = 18;   // px: click-select radius for points
 const HIT_EDGE = 16;    // px: click-select distance for lines/circles
@@ -66,6 +67,7 @@ let _placing = null;     // the kind of opening the next tap or stroke on a wall
 let _hint = '';          // what the toolbar says about that
 let _status = { ok: true, maxResidual: 0 };
 let _fxObjects = [];     // every Fabric object currently rendered for the sketch
+let _scan = null;        // the picture under the sketch: { src, element, object }
 let _dragBefore = null;  // sketch snapshot at the start of a point drag
 let _dragMarkers = [];   // point markers being dragged (one, or a multi-selection)
 const _listeners = [];
@@ -440,9 +442,33 @@ function buildObjects() {
   return out;
 }
 
+// The picture of an existing plan goes under everything, also under ink. Decoding it takes
+// a moment, so it is kept until the sketch has another one.
+function renderScan() {
+  const { scan } = _sketch;
+  if (_scan && _scan.object) _canvas.remove(_scan.object);
+  if (!scan) { _scan = null; return; }
+  if (!_scan || _scan.src !== scan.src) {
+    const entry = { src: scan.src, element: null, object: null };
+    _scan = entry;
+    const element = new Image();
+    element.onload = () => { entry.element = element; if (_scan === entry) render(); };
+    element.src = scan.src;
+  }
+  if (!_scan.element || scan.hidden) return;
+  const at = toScene(scan);
+  _scan.object = new FabricImage(_scan.element, baseProps('scan', '', {
+    left: at.x, top: at.y, opacity: SCAN_OPACITY,
+    scaleX: scan.width / unitsPerPx() / _scan.element.naturalWidth,
+    scaleY: scan.height / unitsPerPx() / _scan.element.naturalHeight,
+  }));
+  _canvas.insertAt(0, _scan.object);
+}
+
 export function render() {
   if (!_canvas) return;
   historySuspend(() => {
+    renderScan();
     _fxObjects.forEach((o) => _canvas.remove(o));
     _fxObjects = buildObjects();
     _fxObjects.forEach((o) => _canvas.add(o));
@@ -1621,20 +1647,30 @@ export function cadApiLength(text) {
 }
 
 // Centre the sketch on scene point `c`, as large as fits in `size` (scene units).
-export function cadApiFit(c, size) {
-  if (!_sketch.mmPerPx || !_sketch.points.length) return false;
+function fit(sketch, { c, size }) {
+  if (!sketch.mmPerPx || !sketch.points.length) return false;
   const box = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
   const grow = (x, y, r = 0) => {
     box.x1 = Math.min(box.x1, x - r); box.x2 = Math.max(box.x2, x + r);
     box.y1 = Math.min(box.y1, y - r); box.y2 = Math.max(box.y2, y + r);
   };
-  _sketch.points.forEach((p) => grow(p.x, p.y));
-  _sketch.circles().forEach((e) => { const p = _sketch.point(e.c); grow(p.x, p.y, e.r); });
+  sketch.points.forEach((p) => grow(p.x, p.y));
+  sketch.circles().forEach((e) => { const p = sketch.point(e.c); grow(p.x, p.y, e.r); });
+  const { walls, openings } = planLayout(sketch);
+  walls.forEach((wall) => wall.shape.forEach((p) => grow(p.x, p.y)));
+  openings.filter((o) => o.opening.kind === 'door').forEach((o) => { // wherever it opens to
+    grow((o.box[0].x + o.box[2].x) / 2, (o.box[0].y + o.box[2].y) / 2, o.width);
+  });
   const [w, h] = [box.x2 - box.x1, box.y2 - box.y1];
   if (!(w > 0) && !(h > 0)) return false;
-  const before = _sketch.toJSON();
   const mmPerPx = Math.max(w / size.w, h / size.h);
-  _sketch.setView(mmPerPx, c.x * mmPerPx - (box.x1 + w / 2), c.y * mmPerPx - (box.y1 + h / 2));
+  sketch.setView(mmPerPx, c.x * mmPerPx - (box.x1 + w / 2), c.y * mmPerPx - (box.y1 + h / 2));
+  return true;
+}
+
+export function cadApiFit(area) {
+  const before = _sketch.toJSON();
+  if (!fit(_sketch, area)) return false;
   commit(before);
   return true;
 }
@@ -1707,10 +1743,32 @@ export function cadApiSummary() {
   };
 }
 
+// --- existing plans ---
+
+// Put a picture under the sketch, or take it away (null).
+export function setScan(scan) {
+  const before = _sketch.toJSON();
+  _sketch.scan = scan;
+  commit(before);
+}
+
+export function toggleScan() {
+  if (_sketch.scan) setScan({ ..._sketch.scan, hidden: !_sketch.scan.hidden });
+}
+
+// Go on with another sketch, shown in `area` of the board, in one undo step.
+export function replaceSketch(sketch, area) {
+  const before = _sketch.toJSON();
+  fit(sketch, area);
+  _sketch = sketch;
+  _selection = [];
+  commit(before);
+}
+
 // --- persistence (boards) ---
 
 export function getSketchJSON() {
-  return _sketch.isEmpty() && !_sketch.params.length ? null : _sketch.toJSON();
+  return _sketch.isEmpty() && !_sketch.params.length && !_sketch.scan ? null : _sketch.toJSON();
 }
 
 export function loadSketchJSON(data) {

@@ -2,7 +2,7 @@
 
 import {
   listBoards, getCurrentBoardId, switchToBoard, newBoard,
-  renameBoard, deleteBoard, onBoardsChanged,
+  renameBoard, deleteBoard, onBoardsChanged, isStorageFull,
 } from './boards.js';
 
 function el(tag, cls, text) {
@@ -17,6 +17,9 @@ function renderList() {
   if (!list) return;
   list.innerHTML = '';
   const currentId = getCurrentBoardId();
+  if (isStorageFull()) {
+    list.appendChild(el('div', 'boards-full', 'The browser has no more room, so the latest changes are not saved. Delete a board you do not need.'));
+  }
 
   listBoards().forEach((b) => {
     const row = el('div', 'board-row' + (b.id === currentId ? ' active' : ''));

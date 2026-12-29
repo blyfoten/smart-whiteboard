@@ -11,6 +11,7 @@ const PANELS = [
   ['#sub-toolbar', 'toolbar'],
   ['#boards-panel', 'Boards panel'],
   ['#cad-panel', 'CAD panel'],
+  ['#plan-panel', 'Open plan panel'],
   ['#output-panel', 'output panel'],
   ['#debug-panel', 'debug panel'],
 ];
@@ -72,6 +73,21 @@ export function boardView() {
       x: round(best.x1), y: round(best.y1), width: round(best.x2 - best.x1), height: round(best.y2 - best.y1),
       cx: round((best.x1 + best.x2) / 2), cy: round((best.y1 + best.y2) / 2),
     },
+  };
+}
+
+// Where to put something large, on the canvas itself: the middle of the free area, and how
+// much of it to fill.
+const FILL = 0.85;
+
+export function freeArea() {
+  const canvas = getCanvas();
+  const { free } = boardView();
+  const [zoomX, , , zoomY, left, top] = canvas.viewportTransform;
+  const [w, h] = [canvas.getWidth() / 100, canvas.getHeight() / 100];
+  return {
+    c: { x: (free.cx * w - left) / zoomX, y: (free.cy * h - top) / zoomY },
+    size: { w: (free.width * w * FILL) / zoomX, h: (free.height * h * FILL) / zoomY },
   };
 }
 
