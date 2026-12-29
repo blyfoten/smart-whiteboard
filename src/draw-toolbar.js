@@ -14,9 +14,10 @@ import {
   getSnapNodeOrtho, setSnapNodeOrtho,
 } from './draw-settings.js';
 import {
-  applyConstraint, addDimension, getSketch, getSolveStatus, onCadChanged,
+  applyConstraint, addDimension, toggleWalls, getSketch, getSolveStatus, onCadChanged,
 } from './cad/cad-mode.js';
 import { toggleCadPanel } from './cad/cad-panel.js';
+import { exportPlan } from './cad/plan-export.js';
 
 const LINE_STYLES = [
   { key: 'solid', label: '—', title: 'Solid line' },
@@ -148,6 +149,24 @@ function cadRow() {
 
   group.appendChild(el('span', 'sub-label', 'Dimension'));
   cmd('📏', 'Dimension: line length, point distance, circle radius, or angle between two lines — accepts parameter expressions', () => addDimension());
+
+  group.appendChild(el('span', 'sub-label', 'Plan'));
+  cmd('🧱 Walls', 'Make the selected lines walls, or all lines if none are selected', toggleWalls);
+  const download = (label, title, format) => {
+    const chip = el('button', 'sub-chip', label);
+    chip.title = title;
+    chip.addEventListener('click', async () => {
+      if (chip.disabled) return;
+      chip.disabled = true;
+      feedback.textContent = '';
+      feedback.textContent = (await exportPlan(format)) || '';
+      chip.disabled = false;
+    });
+    group.appendChild(chip);
+  };
+  download('⬇ DXF', 'Download the plan as DXF, for any CAD program', 'dxf');
+  download('⬇ DWG', 'Download the plan as DWG, for AutoCAD', 'dwg');
+  download('🏠 3D', 'Show the plan in 3D, in a new tab', '3d');
 
   const panelBtn = el('button', 'sub-chip', 'ƒx Sketch');
   panelBtn.title = 'Parameters, constraints & solve status';

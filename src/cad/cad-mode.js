@@ -25,6 +25,7 @@ import { pointerSlop } from '../pointer.js';
 import { Sketch } from './sketch.js';
 import { solveSketch } from './solver.js';
 import { isLiteral } from './expr.js';
+import { wallsOf, wallCandidates, outerLines, OUTER_WALL, INNER_WALL } from './walls.js';
 import {
   suspend as historySuspend,
   pushComposite,
@@ -38,6 +39,7 @@ const COLOR = {
   fixedFill: '#0b7285',
   dim: '#9c36b5',
   glyph: '#868e96',
+  wall: 'rgba(73, 80, 87, 0.28)',
 };
 
 const POINT_R = 4;
@@ -278,10 +280,20 @@ function arcObject(e, ctr, stroke) {
   }));
 }
 
+// All walls as one filled path, so that they do not get darker where they meet
+// (every wall's corners go the same way round, see wallsOf). Null without walls.
+function wallsObject() {
+  if (!_sketch.mmPerPx) return null;
+  const u = _sketch.mmPerPx;
+  const d = wallsOf(_sketch).map((w) => `M ${w.shape.map((p) => `${p.x / u} ${p.y / u}`).join(' L ')} Z`).join(' ');
+  return d ? new FabricPath(d, baseProps('walls', '', { fill: COLOR.wall, stroke: null, strokeWidth: 0 })) : null;
+}
+
 // Build the Fabric objects rendering the whole sketch, in stacking order
-// (lines and circles under markers).
+// (walls under lines and circles, those under markers).
 function buildObjects() {
-  const out = [];
+  const walls = wallsObject();
+  const out = walls ? [walls] : [];
 
   for (const e of _sketch.entities) {
     const selected = isSelected('entity', e.id);
@@ -730,7 +742,85 @@ export function selectionDetails() {
     allVertical: lines.length > 0 && lines.every((l) => hasLineAxis('vertical', l.id)),
     allFixed: points.length > 0 && points.every((p) => isPointFixed(p.id)),
     measuredAngle: lines.length === 2 ? measuredAngle(lines[0], lines[1]) : null,
+    walls: lines.length > 0 && lines.every((l) => l.wall) ? wallDetails(lines) : null,
   };
+}
+
+// --- walls ---
+
+const NO_SCALE = 'The sketch has no scale yet. Dimension one length you know first; then a wall can have a real thickness.';
+
+// What the given wall lines have in common: the thickness as typed (or null if it
+// differs) and what the lines are of their walls (see wallsOf; null if it differs).
+function wallDetails(lines) {
+  const same = (values) => (values.every((v) => v === values[0]) ? values[0] : null);
+  const walls = wallsOf(_sketch).filter((w) => lines.some((l) => l.id === w.id));
+  return { expr: same(lines.map((l) => l.wall.expr)), line: same(walls.map((w) => w.line)) || null, walls };
+}
+
+// Turn lines into walls, or change walls: { expr, line }. Without a thickness, lines
+// that are not walls yet get the usual one. line is what the sketch line is of the
+// wall: 'inside', 'middle', 'outside', or 'auto' (inside for outer walls, else the
+// middle). Returns null or a reason; the sketch is then unchanged.
+function makeWalls(lines, { expr, line } = {}) {
+  if (!_sketch.mmPerPx) return NO_SCALE;
+  if (expr !== undefined) {
+    let t;
+    try { t = _sketch.evalDim(expr); } catch (e) { return `Bad expression: ${e.message}`; }
+    if (!(t >= 10 && t <= 2000)) return 'A wall is between 10 mm and 2 m thick.';
+  }
+  const outer = outerLines(_sketch);
+  const outward = (l) => outer.get(l.id) || 0;
+  if ((line === 'inside' || line === 'outside') && !lines.every(outward)) {
+    return 'Only a wall with a room on one side and the outside on the other has an inside.';
+  }
+  lines.forEach((l) => {
+    const next = { ...l.wall, expr: expr ?? l.wall?.expr ?? String(outward(l) ? OUTER_WALL : INNER_WALL) };
+    if (line === 'auto') delete next.side;
+    else if (line) next.side = line === 'middle' ? 0 : line === 'inside' ? outward(l) : -outward(l);
+    l.wall = next; // undo snapshots share the old one
+  });
+  return null;
+}
+
+function changeWalls(lines, change) {
+  const before = _sketch.toJSON();
+  const err = change(lines);
+  if (!err) commit(before);
+  return err || null;
+}
+
+// Toolbar and menu: make the selected lines walls, or plain lines again if they all
+// are walls. With no lines selected, every line that can be a wall becomes one.
+export function toggleWalls() {
+  const lines = selectedLines();
+  if (lines.length && lines.every((l) => l.wall)) {
+    return changeWalls(lines, () => lines.forEach((l) => { delete l.wall; }));
+  }
+  const todo = (lines.length ? lines : wallCandidates(_sketch)).filter((l) => !l.wall);
+  if (!todo.length) return _sketch.lines().length ? 'All lines are walls already.' : 'Draw the rooms first.';
+  return changeWalls(todo, makeWalls);
+}
+
+export function editWallThickness(promptFn = window.prompt) {
+  const lines = selectedLines().filter((l) => l.wall);
+  if (!lines.length) return 'Select one or more walls first.';
+  const input = promptFn('Wall thickness in mm, or with a unit (12 cm). Expressions and params allowed:', wallDetails(lines).expr || '');
+  if (input === null || input.trim() === '') return null; // cancelled
+  return changeWalls(lines, () => makeWalls(lines, { expr: input.trim() }));
+}
+
+// Move the selected walls to the next place relative to their lines.
+export function cycleWallLine() {
+  const lines = selectedLines().filter((l) => l.wall);
+  if (!lines.length) return 'Select one or more walls first.';
+  const { line, walls } = wallDetails(lines);
+  if (walls.every((w) => w.exterior)) {
+    const next = { inside: 'middle', middle: 'outside' }[line] || 'inside';
+    return changeWalls(lines, () => makeWalls(lines, { line: next }));
+  }
+  const side = new Map(walls.map((w) => [w.id, { 0: 1, 1: -1, '-1': 0 }[w.side]]));
+  return changeWalls(lines, () => lines.forEach((l) => { if (side.has(l.id)) l.wall = { ...l.wall, side: side.get(l.id) }; }));
 }
 
 // Remove an axis (horizontal/vertical) constraint from every selected line —
@@ -1073,6 +1163,25 @@ export function cadApiSetParam(name, expr, remove) {
   return { ok: true, params: _sketch.params.map((p) => ({ ...p })) };
 }
 
+// Make lines walls, change them, or make them plain lines again (`remove`). Without
+// ids: every line that can be a wall. `thickness` as for a dimension.
+export function cadApiWalls({ entityIds, thickness, line, remove }) {
+  const sel = resolveRefs(entityIds);
+  if (sel.missing.length) return { error: `Unknown id(s): ${sel.missing.join(', ')} — call cad_get_sketch for current ids.` };
+  const lines = sel.lines.length ? sel.lines : remove ? _sketch.lines().filter((l) => l.wall) : wallCandidates(_sketch);
+  if (!lines.length || sel.circles.length) return { error: 'Only straight lines can be walls. Draw the rooms first.' };
+  const expr = thickness == null || String(thickness).trim() === '' ? undefined : String(thickness).trim();
+  const err = changeWalls(lines, () => (remove
+    ? lines.forEach((l) => { delete l.wall; })
+    : makeWalls(lines, { expr, line: line || undefined })));
+  return err ? { error: err } : { ok: true, walls: wallSummary() };
+}
+
+function wallSummary() {
+  if (!_sketch.mmPerPx) return [];
+  return wallsOf(_sketch).map((w) => ({ id: w.id, thicknessMm: w.thickness, outerWall: w.exterior, line: w.line }));
+}
+
 // A length in mm from '3.5 m', '3500' or a parameter expression; NaN if it isn't one.
 export function cadApiLength(text) {
   try { return _sketch.evalDim(String(text)); } catch (e) { return NaN; }
@@ -1153,6 +1262,7 @@ export function cadApiSummary() {
     mmPerPx: _sketch.mmPerPx,
     points: _sketch.points.map((p) => ({ id: p.id, ...scenePoint(p.id), fixed: isPointFixed(p.id) })),
     entities,
+    walls: wallSummary(),
     constraints,
     params: _sketch.params.map((p) => ({ name: p.name, expr: p.expr, value: scope[p.name] })),
     degreesOfFreedom: _sketch.degreesOfFreedom(),
@@ -1265,10 +1375,20 @@ function syncFromModel(draggedMarkers) {
   _canvas.requestRenderAll();
 }
 
+// Put `next` on the canvas in place of `o`.
+function swap(o, next) {
+  if (!next) return o;
+  const at = _canvas.getObjects().indexOf(o);
+  _canvas.remove(o);
+  _canvas.insertAt(at, next);
+  return next;
+}
+
 // Bring one rendered object to where the model now has it; returns the object, or
-// its replacement (an arc's path has its geometry baked in).
+// its replacement (a path, as for arcs and walls, has its geometry baked in).
 function moveToModel(o) {
   const { kind, id } = o._cad;
+  if (kind === 'walls') return swap(o, wallsObject());
   if (kind === 'point') {
     const p = scenePoint(id);
     o.set({ left: p.x, top: p.y });
@@ -1285,11 +1405,7 @@ function moveToModel(o) {
     } else {
       const ctr = scenePoint(e.c);
       if (e.type === 'arc') {
-        const next = arcObject(e, ctr, o.stroke);
-        const at = _canvas.getObjects().indexOf(o);
-        _canvas.remove(o);
-        _canvas.insertAt(at, next);
-        return next;
+        return swap(o, arcObject(e, ctr, o.stroke));
       }
       o.set({ left: ctr.x, top: ctr.y, radius: Math.max(1, sceneRadius(e)) });
     }

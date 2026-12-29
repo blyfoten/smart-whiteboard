@@ -13,6 +13,7 @@ import { getCanvas } from '../canvas.js';
 import { getMode } from '../modes.js';
 import {
   getCadSelection, selectionDetails, applyConstraint, removeAxisFromSelection,
+  toggleWalls, editWallThickness, cycleWallLine,
   addDimension, deleteCadSelection, clearCadSelection, onCadChanged, formatValue, scenePoint, sceneRadius,
 } from './cad-mode.js';
 
@@ -181,6 +182,18 @@ function buildMenu() {
     row.appendChild(button(`📏 ${d.sketch.mmPerPx ? `R${formatValue(d.circles[0].r)}` : 'Radius'}`, 'Dimension: radius', () => run(() => addDimension())));
   } else if (nLines === 2 && !nCircles && !nPoints) {
     row.appendChild(button(`∠ ${formatValue(d.measuredAngle)}°`, 'Dimension: angle between the lines', () => run(() => addDimension())));
+  }
+
+  // Walls — a toggle, and for walls their thickness and where the line is in them.
+  if (nLines && !nCircles && !nPoints) {
+    row.appendChild(button('🧱 Wall', d.walls ? 'Make this a plain line again' : 'Make this a wall',
+      () => run(toggleWalls), d.walls ? 'active' : ''));
+    if (d.walls) {
+      row.appendChild(button(`↔ ${d.walls.expr || 'differs'}`, 'Wall thickness', () => run(() => editWallThickness())));
+      const where = { inside: 'inside of wall', middle: 'middle of wall', outside: 'outside of wall', side: 'one side of wall' };
+      row.appendChild(button(`Line: ${where[d.walls.line] || 'differs'}`,
+        'What the line, and so its length, is measured along. Click to change.', () => run(cycleWallLine)));
+    }
   }
 
   row.appendChild(button('🗑', 'Delete selected geometry (Del)', () => deleteCadSelection(), 'cm-del'));

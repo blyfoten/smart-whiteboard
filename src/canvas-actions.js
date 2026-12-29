@@ -21,7 +21,7 @@ import { buildConnector, lineEnds, persistentId, aimHead, placeLineLabel } from 
 import { appendToOutput } from './output.js';
 import {
   cadApiSketchChain, cadApiSketchCircle, cadApiSketchArc, cadApiConstrain, cadApiDimension,
-  cadApiSetParam, cadApiDelete, cadApiSummary, cadApiOffset,
+  cadApiSetParam, cadApiDelete, cadApiSummary, cadApiOffset, cadApiWalls,
   cadApiLength, cadApiScale, cadApiFit,
 } from './cad/cad-mode.js';
 
@@ -1143,6 +1143,7 @@ export async function executeAction(name, args = {}) {
             id: e.id, type: e.type, centerPointId: e.centerPointId, center: pct(e.center), ...mm('radiusMm', e.radius),
             ...(e.type === 'arc' ? { startAngleDeg: round1(e.startAngleDeg), endAngleDeg: round1(e.endAngleDeg) } : {}),
           })),
+        ...(s.walls.length ? { walls: s.walls.map((w) => ({ ...w, thicknessMm: round1(w.thicknessMm) })) } : {}),
         constraints: s.constraints,
         params: s.params,
         degreesOfFreedom: s.degreesOfFreedom,
@@ -1185,6 +1186,10 @@ export async function executeAction(name, args = {}) {
     }
     case 'cad_offset': {
       const res = cadApiOffset(args.entityIds, args.distance, args.side);
+      return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
+    }
+    case 'cad_walls': {
+      const res = cadApiWalls({ entityIds: args.entityIds, thickness: args.thickness, line: args.line, remove: args.remove === true });
       return res.error ? { ok: false, message: res.error } : { ...res, ...cadStatusOf() };
     }
 
