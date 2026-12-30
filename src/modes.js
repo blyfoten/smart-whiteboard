@@ -18,7 +18,7 @@ import { applyVertexSceneMove, getVertexScenePosition } from './node-edit.js';
 import { suspend as historySuspend, popLast as historyPopLast, pushComposite, onAfterUndo } from './history.js';
 import { deleteActiveSelection } from './equation-menu.js';
 import { getDrawColor, computedShapeFill, getCornerRadius, getLineStyle } from './draw-settings.js';
-import { toggleSubToolbar, showSubToolbar, isSubToolbarOpen } from './draw-toolbar.js';
+import { toggleSubToolbar, showSubToolbar, hideSubToolbar, isSubToolbarOpen } from './draw-toolbar.js';
 
 const MODES = ['draw', 'select', 'shapes', 'cad'];
 const POKE_PX = 22;                 // screen-pixel reach of a poke-to-select tap
@@ -318,7 +318,10 @@ export function initModes(canvas) {
   _canvas = canvas;
 
   // Clicking the already-active mode button toggles its options bar; switching
-  // modes keeps the bar open (if it was) and re-renders it for the new mode.
+  // modes keeps the bar open (if it was) and re-renders it for the new mode. CAD
+  // is little use without its bar, so choosing CAD opens it, and leaving closes it
+  // again unless it was open before.
+  let openedForCad = false;
   const onModeButton = (mode) => {
     const wasOpen = isSubToolbarOpen();
     const sameMode = _mode === mode;
@@ -326,6 +329,13 @@ export function initModes(canvas) {
     setMode(mode);
     if (sameMode) {
       toggleSubToolbar(mode);
+      openedForCad = false;
+    } else if (mode === 'cad') {
+      showSubToolbar(mode);
+      openedForCad = !wasOpen;
+    } else if (openedForCad) {
+      hideSubToolbar();
+      openedForCad = false;
     } else if (wasOpen) {
       showSubToolbar(mode);
     }

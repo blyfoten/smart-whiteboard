@@ -10,6 +10,7 @@ import { executeAction } from './canvas-actions.js';
 import { boardView, coveredAreas } from './board-view.js';
 import { captureForBugReport, noteVoiceTool } from './debug-capture.js';
 import { setDebugSession, getDebugSessionId, onDebugAttachRequest } from './debug-panel.js';
+import { setButton } from './icons.js';
 
 let active = false;
 let ws = null;
@@ -68,7 +69,7 @@ async function handleToolCalls(calls) {
     }
     responses.push({ id: call.id, name: call.name, result });
     noteVoiceTool(call.name, call.args || {}); // evidence for a later bug report
-    appendToOutput(`<i>🖊️ ${call.name}</i>`);
+    appendToOutput(`<i>${call.name}</i>`);
   }
   if (ws && ws.readyState === 1) {
     ws.send(JSON.stringify({ type: 'tool_response', responses }));
@@ -91,7 +92,7 @@ function setStatus(text) {
 // With a thinking level set, the assistant keeps working between the things it
 // says; without this the silence looks like it is waiting for you.
 function setWorking(working) {
-  setStatus(working ? '💭 Voice: thinking…' : '🎤 Voice: listening — speak now');
+  setStatus(working ? 'Voice: thinking…' : 'Voice: listening. Speak now');
 }
 
 // ---- audio helpers ----------------------------------------------------------
@@ -330,7 +331,7 @@ function openSocket() {
     try { msg = JSON.parse(event.data); } catch (e) { return; }
     switch (msg.type) {
       case 'ready': {
-        setStatus('🎤 Voice: listening — speak now');
+        setStatus('Voice: listening. Speak now');
         reconnectAttempts = 0;
         // A debug session outlives this socket (and the server restart that
         // usually killed it) — re-bind the new Live session to it.
@@ -357,12 +358,12 @@ function openSocket() {
         if (!hintShown) {
           hintShown = true;
           appendToOutput(
-            '<b>🎤 Voice mode is on</b> — the assistant will greet you, then just talk. Try:<br>' +
+            '<b>Voice mode is on</b> — the assistant will greet you, then just talk. Try:<br>' +
             '• "What do you see on the whiteboard?"<br>' +
             '• "Solve x squared plus three x minus four."<br>' +
             '• "Plot y equals x squared."<br>' +
             '• (draw something) "What is this?" / "Is this a 7 or a 1?"<br>' +
-            '<i>Tap 🛑 Stop Voice to end.</i>'
+            '<i>Press Stop to end.</i>'
           );
         }
         break;
@@ -391,7 +392,7 @@ function openSocket() {
         break;
       case 'error':
         appendToOutput(`<b>Voice error:</b> ${msg.message}`, true);
-        setStatus('Voice: error — see output panel');
+        setStatus('Voice: error — see Results');
         break;
       case 'closed':
         if (msg.message) appendToOutput(`<b>Voice session closed:</b> ${msg.message}`, true);
@@ -415,7 +416,7 @@ function openSocket() {
         break;
       }
       case 'debug_tool':
-        appendToOutput(`<i>🛠️ ${msg.name}</i>`);
+        appendToOutput(`<i>${msg.name}</i>`);
         break;
       case 'debug_state':
         setDebugSession(msg.state || null);
@@ -469,14 +470,15 @@ function stop() {
     } catch (e) { /* noop */ }
     ws = null;
   }
-  setStatus('Voice: off');
+  setStatus('');
   updateButton();
 }
 
 function updateButton() {
   const btn = document.getElementById('voice-btn');
   if (!btn) return;
-  btn.textContent = active ? '🛑 Stop Voice' : '🎤 Voice';
+  setButton(btn, active ? 'stop' : 'voice', active ? 'Stop' : 'Voice');
+  btn.title = active ? 'Stop talking to the assistant' : 'Talk to the assistant (Gemini Live)';
   btn.classList.toggle('active', active);
 }
 

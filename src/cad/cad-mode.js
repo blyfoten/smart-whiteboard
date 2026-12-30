@@ -955,7 +955,7 @@ export function cycleWallLine() {
 
 // --- doors, windows and rooms ---
 
-const NO_WALLS = 'There are no walls yet. Draw the rooms, dimension one length and press 🧱 Walls first.';
+const NO_WALLS = 'There are no walls yet. Draw the rooms, dimension one length and press Walls first.';
 const kindName = (kind) => KINDS[kind].label.toLowerCase();
 
 function selectedOpenings() {

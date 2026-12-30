@@ -7,13 +7,13 @@
 import { getCanvas } from './canvas.js';
 
 const PANELS = [
-  ['.ui-element', 'toolbar'],
-  ['#sub-toolbar', 'toolbar'],
+  ['#top', 'toolbar'],
   ['#boards-panel', 'Boards panel'],
   ['#cad-panel', 'CAD panel'],
   ['#plan-panel', 'Open plan panel'],
   ['#output-panel', 'output panel'],
   ['#debug-panel', 'debug panel'],
+  ['#zoom', 'zoom buttons'],
 ];
 
 const round = (v) => Math.round(v * 10) / 10;

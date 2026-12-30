@@ -1054,7 +1054,7 @@ export async function executeAction(name, args = {}) {
           : `<tr><td>#${i + 1} (${r.target.x},${r.target.y})</td><td colspan="3">missed (no mark)</td></tr>`
       ).join('');
       appendToOutput(
-        `<b>🎯 Voice-agent calibration — round ${round}</b><br>` +
+        `<b>Voice-agent calibration — round ${round}</b><br>` +
         `<table border="1" cellpadding="3" style="border-collapse:collapse;font-size:12px;margin:4px 0">` +
         `<tr><th>target %</th><th>placed %</th><th>Δx, Δy</th><th>err</th></tr>${rows}</table>` +
         `Bias (robust): Δx=${correction.x.b}, Δy=${correction.y.b} · clean err ${stats.cleanErr} · after-correction ~${stats.fitResidual} · ${slips} slipped · raw mean ${stats.meanErr} · max ${stats.maxErr} (percent units)<br>` +
@@ -1081,7 +1081,7 @@ export async function executeAction(name, args = {}) {
       calibCleanup(canvas);
       _calib = null;
       canvas.requestRenderAll();
-      appendToOutput('<i>🎯 Calibration reset — stored correction model cleared.</i>');
+      appendToOutput('<i>Calibration reset — stored correction model cleared.</i>');
       return { ok: true, message: 'Calibration cleared. fromVideo placements are now uncorrected until a new calibration is run.' };
     }
     case 'clear_board': {

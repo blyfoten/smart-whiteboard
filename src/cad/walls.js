@@ -433,7 +433,7 @@ function closeGaps(parts, gaps) {
 // windows by their distance from the wall's start, room names, and everything else as
 // plain linework. Returns { walls, openings, rooms, lines } or { error }.
 export function planOf(sketch) {
-  if (!sketch.lines().some((l) => l.wall)) return { error: 'There are no walls yet. Select lines and press Wall.' };
+  if (!sketch.lines().some((l) => l.wall)) return { error: 'There are no walls yet. Select lines and press Walls.' };
   if (!sketch.mmPerPx) return { error: 'The sketch has no scale yet. Dimension one length you know first.' };
   const { walls, rooms, openings, gaps } = planLayout(sketch);
   const bad = sketch.lines().find((l) => l.wall && !thicknessOf(sketch, l));

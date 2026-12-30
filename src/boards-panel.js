@@ -5,6 +5,8 @@ import {
   renameBoard, deleteBoard, onBoardsChanged, isStorageFull, serverProblem,
   deletedBoards, bringBackBoard, boardVersions, goBackTo,
 } from './boards.js';
+import { iconButton } from './icons.js';
+import { isSmallScreen } from './layout.js';
 
 let _versions = null; // under the open board when shown: { id, list } or { id, text }
 let _showDeleted = false;
@@ -94,30 +96,28 @@ function renderList() {
   listBoards().forEach((b) => {
     const row = el('div', 'board-row' + (b.id === currentId ? ' active' : ''));
 
-    const name = el('span', 'board-name', b.name);
-    name.title = 'Switch to this board';
-    name.addEventListener('click', () => switchToBoard(b.id));
+    // The open board shows its buttons with names, the others only their icons, under the pointer.
+    const open = b.id === currentId;
 
-    const history = el('button', 'board-act', '🕘');
-    history.title = 'Earlier versions';
-    history.addEventListener('click', () => {
+    const name = el('button', 'board-name', b.name);
+    name.title = 'Open this board';
+    name.addEventListener('click', () => {
+      switchToBoard(b.id);
+      if (isSmallScreen()) setOpen(false); // it covers the board there
+    });
+
+    const history = iconButton('chip', 'history', 'Versions', 'Earlier versions', () => {
       if (!_versions) { showVersions(b.id); return; }
       _versions = null;
       renderList();
     });
 
-    const rename = el('button', 'board-act', '✎');
-    rename.title = 'Rename';
-    rename.addEventListener('click', (e) => {
-      e.stopPropagation();
+    const rename = iconButton('chip', 'rename', open ? 'Rename' : '', 'Rename', () => {
       const n = prompt('Rename board:', b.name);
       if (n && n.trim()) renameBoard(b.id, n.trim());
     });
 
-    const del = el('button', 'board-act', '🗑');
-    del.title = 'Delete';
-    del.addEventListener('click', (e) => {
-      e.stopPropagation();
+    const del = iconButton('chip danger', 'remove', open ? 'Delete' : '', 'Delete', () => {
       const boards = listBoards();
       if (boards.length <= 1) {
         alert('Can’t delete the last board.');
@@ -133,7 +133,7 @@ function renderList() {
     });
 
     row.appendChild(name);
-    if (b.id === currentId) row.appendChild(history);
+    if (open) row.appendChild(history);
     row.appendChild(rename);
     row.appendChild(del);
     list.appendChild(row);
@@ -142,23 +142,24 @@ function renderList() {
   if (deletedBoards().length) list.appendChild(deletedRows());
 }
 
+function setOpen(open) {
+  document.getElementById('boards-panel').classList.toggle('collapsed', !open);
+  const btn = document.getElementById('boards-btn');
+  btn.classList.toggle('active', open);
+  btn.setAttribute('aria-expanded', String(open));
+}
+
 export function initBoardsPanel() {
   const panel = document.getElementById('boards-panel');
   if (!panel) return;
 
-  const collapseBtn = document.getElementById('boards-collapse');
-  const newBtn = document.getElementById('boards-new');
-
-  if (collapseBtn) {
-    collapseBtn.addEventListener('click', () => {
-      const collapsed = panel.classList.toggle('collapsed');
-      collapseBtn.textContent = collapsed ? '›' : '‹';
-      collapseBtn.title = collapsed ? 'Show boards' : 'Hide boards';
-    });
-  }
-  if (newBtn) {
-    newBtn.addEventListener('click', () => newBoard());
-  }
+  setOpen(!isSmallScreen());
+  document.getElementById('boards-btn').addEventListener('click', () => setOpen(panel.classList.contains('collapsed')));
+  document.getElementById('boards-close').addEventListener('click', () => setOpen(false));
+  document.getElementById('boards-new').addEventListener('click', () => {
+    newBoard();
+    if (isSmallScreen()) setOpen(false);
+  });
 
   onBoardsChanged(renderList);
   renderList();

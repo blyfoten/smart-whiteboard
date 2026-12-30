@@ -195,7 +195,7 @@ function render() {
   const hasSession = !!state;
   e.body.classList.toggle('hidden', !hasSession);
   if (!hasSession) {
-    e.title.textContent = 'Debug sessions';
+    e.title.textContent = 'Fix app';
     e.meta.textContent = '';
     e.status.textContent = '';
     e.status.className = 'debug-pill hidden';
@@ -280,8 +280,8 @@ export function setDebugSession(next) {
     if (panel) panel.classList.remove('hidden'); // a new session opens the panel
     try { localStorage.setItem(STORAGE_KEY, next.id); } catch (e) { /* noop */ }
     appendToOutput(
-      `<b>🛠️ Debug session started</b> — "${next.title}"<br>` +
-      `Branch <code>${next.branch}</code>, agent ${next.model}. Watch it work in the Debug panel; ` +
+      `<b>Debug session started</b> — "${next.title}"<br>` +
+      `Branch <code>${next.branch}</code>, agent ${next.model}. Watch it work in the Fix app panel; ` +
       'keep talking to steer it, or type to it directly.'
     );
     openEventStream(next.id);
@@ -290,7 +290,7 @@ export function setDebugSession(next) {
   refreshSessionList();
 }
 
-// The 🛠️ toolbar button: show/hide the panel (and its session list).
+// The "Fix app" button: show/hide the panel (and its session list).
 export function toggleDebugPanel() {
   const { panel } = cacheElements();
   if (!panel) return;
@@ -349,7 +349,7 @@ async function endSession() {
   try {
     const res = await post(`/debug/session/${encodeURIComponent(state.id)}/end`, { push: true });
     if (res.success) {
-      appendToOutput(`<b>🛠️ Debug session closed</b> — work is on <code>${res.branch}</code>.`);
+      appendToOutput(`<b>Debug session closed</b> — work is on <code>${res.branch}</code>.`);
       await refreshState(state.id);
     }
   } catch (err) {
@@ -361,7 +361,7 @@ export function initDebugPanel() {
   const e = cacheElements();
   if (!e.panel) return;
 
-  // The 🛠️ button only appears where the coding agent can actually run.
+  // The "Fix app" button only appears where the coding agent can actually run.
   const button = el('debug-btn');
   fetch('/debug/status')
     .then((res) => res.json())

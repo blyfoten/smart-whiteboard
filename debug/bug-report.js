@@ -25,7 +25,7 @@ const AREA_HINTS = {
     graph: ['src/graph.js', 'src/api.js'],
     math: ['src/api.js', 'providers/', 'server.js'],
     boards: ['src/boards.js', 'src/boards-panel.js'],
-    ui: ['src/ui.js', 'public/index.html', 'src/draw-toolbar.js'],
+    ui: ['src/ui.js', 'public/index.html', 'public/app.css', 'src/layout.js', 'src/draw-toolbar.js'],
     server: ['server.js', 'providers/'],
 };
 

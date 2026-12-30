@@ -5,6 +5,7 @@
 // change (via onCadChanged). It is pure DOM — the sketch model and all
 // mutations live in cad-mode.js / sketch.js.
 
+import { iconButton } from '../icons.js';
 import {
   getSketch, getSolveStatus, onCadChanged, removeConstraintById, cadApiSetParam,
 } from './cad-mode.js';
@@ -73,7 +74,7 @@ function paramsSection() {
   const sketch = getSketch();
   const scope = sketch.paramScope();
   const sec = el('div', 'cad-section');
-  sec.appendChild(el('div', 'cad-section-title', 'Parameters'));
+  sec.appendChild(el('h3', '', 'Parameters'));
 
   sketch.params.forEach((p) => {
     const row = el('div', 'cad-row');
@@ -91,12 +92,7 @@ function paramsSection() {
     const val = scope[p.name];
     row.appendChild(el('span', 'cad-param-value', Number.isFinite(val) ? `= ${+val.toFixed(3)}` : '= ?'));
 
-    const del = el('button', 'cad-del', '✕');
-    del.title = 'Delete parameter';
-    del.addEventListener('click', () => {
-      changeParam(p.name, null, true);
-    });
-    row.appendChild(del);
+    row.appendChild(iconButton('chip plain danger', 'remove', '', 'Delete parameter', () => changeParam(p.name, null, true)));
     sec.appendChild(row);
   });
 
@@ -107,8 +103,7 @@ function paramsSection() {
   const expr = document.createElement('input');
   expr.className = 'cad-param-input';
   expr.placeholder = 'value or expression';
-  const add = el('button', 'cad-add', '+ Add');
-  add.addEventListener('click', () => {
+  const add = iconButton('chip', 'plus', 'Add', 'Add this parameter', () => {
     const n = name.value.trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) return;
     changeParam(n, expr.value.trim() || '0');
@@ -123,18 +118,15 @@ function paramsSection() {
 function constraintsSection() {
   const sketch = getSketch();
   const sec = el('div', 'cad-section');
-  sec.appendChild(el('div', 'cad-section-title', `Constraints (${sketch.constraints.length})`));
+  sec.appendChild(el('h3', '', `Constraints (${sketch.constraints.length})`));
   if (!sketch.constraints.length) {
-    sec.appendChild(el('div', 'cad-empty', 'None yet — select geometry and use the toolbar.'));
+    sec.appendChild(el('div', 'cad-empty', 'None yet. Select lines or points and use the buttons at the top.'));
     return sec;
   }
   sketch.constraints.forEach((c) => {
     const row = el('div', 'cad-row');
     row.appendChild(el('span', 'cad-con-label', describeConstraint(c)));
-    const del = el('button', 'cad-del', '✕');
-    del.title = 'Delete constraint';
-    del.addEventListener('click', () => removeConstraintById(c.id));
-    row.appendChild(del);
+    row.appendChild(iconButton('chip plain danger', 'remove', '', 'Delete constraint', () => removeConstraintById(c.id)));
     sec.appendChild(row);
   });
   return sec;
@@ -143,12 +135,8 @@ function constraintsSection() {
 function refresh() {
   if (!_panel || !_open) return;
   _panel.innerHTML = '';
-  const header = el('div', 'cad-panel-header');
-  header.appendChild(el('span', null, '📐 CAD sketch'));
-  const close = el('button', 'cad-del', '✕');
-  close.title = 'Close panel';
-  close.addEventListener('click', () => toggleCadPanel(false));
-  header.appendChild(close);
+  const header = el('div', 'panel-header');
+  header.append(el('h2', null, 'Sketch details'), iconButton('chip plain', 'close', '', 'Close', () => toggleCadPanel(false)));
   _panel.appendChild(header);
   _panel.appendChild(statusRow());
   const scale = scaleRow();
@@ -159,7 +147,7 @@ function refresh() {
 
 function ensurePanel() {
   if (_panel) return _panel;
-  _panel = el('div');
+  _panel = el('div', 'panel');
   _panel.id = 'cad-panel';
   _panel.classList.add('hidden');
   const container = document.getElementById('container') || document.body;

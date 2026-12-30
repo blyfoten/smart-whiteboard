@@ -8,6 +8,8 @@ import { drawGraph, solveToBoard, parseTypedEquation, replotGraph } from './api.
 import { getCurrentModel } from './ui.js';
 import { suspend as historySuspend, pushComposite } from './history.js';
 import { dashArrayFor } from './draw-settings.js';
+import { iconButton } from './icons.js';
+import { topEdge } from './layout.js';
 
 // Objects with an outline that a line style applies to.
 const STROKED_TYPES = ['line', 'polyline', 'polygon', 'rect', 'ellipse', 'circle', 'path'];
@@ -203,16 +205,11 @@ function methodsFor(degree, indepVar) {
   return [];
 }
 
-function makeButton(label, title, handler, className) {
-  const b = document.createElement('button');
-  b.textContent = label;
-  if (title) b.title = title;
-  if (className) b.className = className;
-  b.addEventListener('click', (e) => {
+function makeButton(iconName, label, title, handler, className = '') {
+  return iconButton(`chip ${className}`, iconName, label, title, (e) => {
     e.stopPropagation();
     handler();
   });
-  return b;
 }
 
 function positionMenu() {
@@ -222,7 +219,8 @@ function positionMenu() {
   const canvasRect = canvas.upperCanvasEl.getBoundingClientRect();
   const left = canvasRect.left + rect.left;
   const above = canvasRect.top + rect.top - menuEl.offsetHeight - 10;
-  const top = above > 8 ? above : canvasRect.top + rect.top + rect.height + 10;
+  const below = canvasRect.top + rect.top + rect.height + 10;
+  const top = above > topEdge() + 4 ? above : Math.min(below, window.innerHeight - menuEl.offsetHeight - 8);
   const maxLeft = window.innerWidth - menuEl.offsetWidth - 8;
   menuEl.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
   menuEl.style.top = `${top}px`;
@@ -317,7 +315,7 @@ export function showEquationMenu(targetObj, data) {
 
   methods.forEach((method) => {
     methodRow.appendChild(
-      makeButton(method.label, `Step-by-step using ${method.phrase}`, () => {
+      makeButton('', method.label, `Step-by-step using ${method.phrase}`, () => {
         methodRow.classList.add('hidden');
         positionMenu();
         runSteps(method);
@@ -333,12 +331,12 @@ export function showEquationMenu(targetObj, data) {
   }
 
   if (info.isFunction && data.ranges && Object.keys(data.ranges).length) {
-    row.appendChild(makeButton('📈 Plot', 'Plot this function', () => drawGraph()));
+    row.appendChild(makeButton('plot', 'Plot', 'Plot this function', () => drawGraph()));
   }
 
   if (info.isFunction) {
     row.appendChild(
-      makeButton('Solve =0', `Solve ${info.expr} = 0 for ${info.indepVar}`, () => {
+      makeButton('solve', 'Solve = 0', `Solve ${info.expr} = 0 for ${info.indepVar}`, () => {
         solveToBoard(
           `${info.expr} = 0 for ${info.indepVar}. Give the exact solution(s) only, ` +
             `concise. Plain text only — no markdown or LaTeX.`,
@@ -351,32 +349,32 @@ export function showEquationMenu(targetObj, data) {
 
     if (methods.length > 1) {
       row.appendChild(
-        makeButton('📝 Steps ▾', 'Show step-by-step (choose a method)', () => {
+        makeButton('steps', 'Steps ▾', 'Show step-by-step (choose a method)', () => {
           methodRow.classList.toggle('hidden');
           positionMenu();
         })
       );
     } else if (methods.length === 1) {
       row.appendChild(
-        makeButton('📝 Steps', `Step-by-step (${methods[0].label})`, () => runSteps(methods[0]))
+        makeButton('steps', 'Steps', `Step-by-step (${methods[0].label})`, () => runSteps(methods[0]))
       );
     }
   }
 
   if (isTextObject(target)) {
-    row.appendChild(makeButton('A−', 'Smaller text', () => changeFontSize(1 / 1.15)));
-    row.appendChild(makeButton('A+', 'Larger text', () => changeFontSize(1.15)));
+    row.appendChild(makeButton('smaller', 'Smaller', 'Smaller text', () => changeFontSize(1 / 1.15)));
+    row.appendChild(makeButton('larger', 'Larger', 'Larger text', () => changeFontSize(1.15)));
   }
 
   if (target && target._isGraph) {
-    row.appendChild(makeButton('A−', 'Smaller axis labels', () => changeGraphFont(1 / 1.15)));
-    row.appendChild(makeButton('A+', 'Larger axis labels', () => changeGraphFont(1.15)));
+    row.appendChild(makeButton('smaller', 'Smaller', 'Smaller axis labels', () => changeGraphFont(1 / 1.15)));
+    row.appendChild(makeButton('larger', 'Larger', 'Larger axis labels', () => changeGraphFont(1.15)));
     if (target._plot) row.appendChild(graphLimits(target));
   }
 
   if (info.isFunction || (target && typeof target.text === 'string' && target.text)) {
     row.appendChild(
-      makeButton('⧉ Copy', 'Copy text', () => {
+      makeButton('copy', 'Copy', 'Copy text', () => {
         const text = target && target.text ? target.text : `${info.dep} = ${info.expr}`;
         if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
       })
@@ -384,20 +382,20 @@ export function showEquationMenu(targetObj, data) {
   }
 
   // Stacking order — useful whenever shapes overlap.
-  row.appendChild(makeButton('⬆', 'Bring to front', () => reorderSelection('front')));
-  row.appendChild(makeButton('⬇', 'Send to back', () => reorderSelection('back')));
+  row.appendChild(makeButton('front', 'To front', 'Bring to front', () => reorderSelection('front')));
+  row.appendChild(makeButton('back', 'To back', 'Send to back', () => reorderSelection('back')));
 
   // Line style — shown when the selection contains outlined shapes.
   if (strokedObjects(canvas).length) {
-    row.appendChild(makeButton('—', 'Solid outline', () => applyLineStyle('solid')));
-    row.appendChild(makeButton('– –', 'Dashed outline', () => applyLineStyle('dashed')));
-    row.appendChild(makeButton('· ·', 'Dotted outline', () => applyLineStyle('dotted')));
+    row.appendChild(makeButton('solid', 'Solid', 'Solid outline', () => applyLineStyle('solid')));
+    row.appendChild(makeButton('dashed', 'Dashed', 'Dashed outline', () => applyLineStyle('dashed')));
+    row.appendChild(makeButton('dotted', 'Dotted', 'Dotted outline', () => applyLineStyle('dotted')));
   }
 
-  const del = makeButton('🗑', 'Delete selection (Del)', deleteActiveSelection, 'em-del');
+  const del = makeButton('remove', 'Delete', 'Delete the selection (Del)', deleteActiveSelection, 'danger');
   row.appendChild(del);
 
-  const close = makeButton('✕', 'Dismiss', hideEquationMenu, 'em-close');
+  const close = makeButton('close', '', 'Close', hideEquationMenu, 'plain');
   row.appendChild(close);
 
   menuEl.appendChild(methodRow);

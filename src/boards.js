@@ -532,7 +532,7 @@ async function show(parsed) {
 // A board from a larger screen must not end up outside this one: zoom out until all of it shows.
 const OVERHANG = 0.05; // of the screen; what was drawn to the edge may stick out a little
 
-function showAll(canvas) {
+export function showAll(canvas) {
   canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
   const boxes = canvas.getObjects().filter((o) => o._cad || !o.excludeFromExport).map((o) => o.getBoundingRect());
   _extensions.forEach((ext) => { const box = ext.bounds && ext.bounds(); if (box) boxes.push(box); });

@@ -10,11 +10,11 @@
 // "s" below is a place along the line in mm, counted from p1.
 
 export const KINDS = {
-  door: { label: 'Door', icon: '🚪', width: 900 },
-  window: { label: 'Window', icon: '🪟', width: 1200 },
-  sliding_door: { label: 'Sliding door', icon: '🚪', width: 1800 },
-  garage_door: { label: 'Garage door', icon: '🚗', width: 2400 },
-  opening: { label: 'Opening', icon: '⬚', width: 900 },
+  door: { label: 'Door', icon: 'door', width: 900 },
+  window: { label: 'Window', icon: 'window', width: 1200 },
+  sliding_door: { label: 'Sliding door', icon: 'door', width: 1800 },
+  garage_door: { label: 'Garage door', icon: 'garage', width: 2400 },
+  opening: { label: 'Opening', icon: 'opening', width: 900 },
 };
 export const MIN_WIDTH = 100;
 export const MAX_WIDTH = 10000;

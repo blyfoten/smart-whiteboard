@@ -7,7 +7,7 @@ Smart Whiteboard is an interactive web application that combines the simplicity 
 - **Digital Whiteboard**: Draw and write freely on a canvas.
 - **Equation Recognition**: AI-powered recognition of handwritten mathematical equations.
 - **Graphing**: Automatically graph recognized equations.
-- **Voice Commands**: Control the whiteboard using voice commands.
+- **Voice assistant**: talk to an assistant that sees the board and draws, sketches and solves on it.
 - **Multiple AI Models**: Choose between OpenAI GPT and Google Gemini for AI processing.
 - **CAD sketches in real measurements**: draw a room, dimension one wall as `3500`, `3,5 m` or `350 cm`, and the whole sketch gets its scale.
 - **Debug / bug-fix mode**: tell the voice assistant the app itself is broken and it hands the problem — with a screenshot, the console errors and what you did — to a coding agent that works on this repository, prepares a fix on a branch of its own. It goes live only when you publish it. Off by default; see [`docs/debug-agent-skill.md`](docs/debug-agent-skill.md).
@@ -19,7 +19,7 @@ Smart Whiteboard is an interactive web application that combines the simplicity 
 - AI Integration: OpenAI API and Google Gemini API
 - Canvas Manipulation: Fabric.js
 - Graphing: Chart.js
-- Voice Recognition: Web Speech API
+- Voice: Gemini Live
 
 ## 3. Getting Started
 
@@ -63,16 +63,12 @@ Smart Whiteboard is an interactive web application that combines the simplicity 
 ## Usage
 
 1. Use your mouse or touch input to write equations on the whiteboard.
-2. Select your preferred AI model (Math.js, GPT, or Gemini) from the dropdown.
-3. Click the "Extract Equation" button to recognize the handwritten equation.
-4. Use the "Draw Graph" button or voice command to graph the recognized equation.
-5. Clear the whiteboard using the "Clear" button or voice command.
+2. Choose the AI model under **Settings**.
+3. Press **Read** to turn the handwriting into an equation, or **Read area** to read only part of the board.
+4. Press **Plot** to draw its graph, or **Voice** and ask for it.
+5. Zoom with two fingers, the buttons in the corner, or Ctrl and the mouse wheel. The wheel alone moves the board.
 
-## Voice Commands
-
-- "Clear": Clears the whiteboard
-- "Solve equation": Extracts the equation from the whiteboard
-- "Draw graph": Graphs the extracted equation
+On a small screen **Read**, **Plot**, **Clear**, **Save image** and **Settings** are under **More**.
 
 ## AI Model Selection
 

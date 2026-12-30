@@ -5,9 +5,9 @@ import { IText } from 'fabric';
 import { solveEquationFromText, extractEquation, analyzeRegionInk, analyzeText, parseTypedEquation, drawGraph, replotAllGraphs } from './api.js';
 import { startRegionSelect, inkInRegion } from './region-select.js';
 import { getDrawColor } from './draw-settings.js';
-import { toggleRecognition } from './speech.js';
 import { captureFrameBase64 } from './voice.js';
 import { consumePokeSelection } from './modes.js';
+import { dropDown } from './layout.js';
 
 let currentModel = 'math';
 let currentTier = 'fast';   // cheapest variant by default
@@ -74,42 +74,7 @@ export function initializeModelSelectionUI() {
     if (existingSelect.value) {
       currentModel = existingSelect.value;
     }
-    return;
   }
-
-  // Create dropdown if not in HTML
-  const uiElement = document.querySelector('.ui-element');
-  if (!uiElement) return;
-
-  const container = document.createElement('div');
-  container.style.marginTop = '10px';
-
-  const label = document.createElement('label');
-  label.textContent = 'AI Model: ';
-  label.setAttribute('for', 'model-select');
-
-  const select = document.createElement('select');
-  select.id = 'model-select';
-
-  [
-    { value: 'math', text: 'Math.js (Simple)' },
-    { value: 'gpt', text: 'GPT (Advanced)' },
-    { value: 'gemini', text: 'Gemini (Advanced)' },
-    { value: 'claude', text: 'Claude (Advanced)' },
-  ].forEach(opt => {
-    const o = document.createElement('option');
-    o.value = opt.value;
-    o.textContent = opt.text;
-    select.appendChild(o);
-  });
-
-  select.addEventListener('change', (e) => {
-    currentModel = e.target.value;
-  });
-
-  container.appendChild(label);
-  container.appendChild(select);
-  uiElement.appendChild(container);
 }
 
 export function setupCanvasEventListeners() {
@@ -147,40 +112,13 @@ export function setupCanvasEventListeners() {
   });
 }
 
-function initSettingsMenu() {
-  const btn = document.getElementById('settings-btn');
-  const menu = document.getElementById('settings-menu');
-  if (!btn || !menu) return;
-
-  const setOpen = (open) => {
-    menu.classList.toggle('hidden', !open);
-    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-  };
-
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setOpen(menu.classList.contains('hidden'));
-  });
-  // Keep the menu open when interacting inside it (but let selects work).
-  menu.addEventListener('click', (e) => e.stopPropagation());
-  // Dismiss on outside click or Escape.
-  document.addEventListener('click', () => setOpen(false));
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') setOpen(false);
-  });
-}
-
 export function initializeEventListeners() {
-  initSettingsMenu();
+  dropDown(document.getElementById('settings-btn'), document.getElementById('settings-menu'));
+  dropDown(document.getElementById('more-btn'), document.getElementById('more-menu'), { closeOnPick: true });
 
   const gridSel = document.getElementById('graph-grid-select');
   if (gridSel) {
     gridSel.addEventListener('change', () => replotAllGraphs());
-  }
-
-  const startRecordBtn = document.getElementById('start-record-btn');
-  if (startRecordBtn) {
-    startRecordBtn.addEventListener('click', toggleRecognition);
   }
 
   const extractEqBtn = document.getElementById('extract-eq-btn');

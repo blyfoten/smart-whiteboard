@@ -18,21 +18,18 @@ import {
   addDimension, deleteCadSelection, clearCadSelection, onCadChanged, formatValue, scenePoint, sceneRadius,
 } from './cad-mode.js';
 import { KINDS } from './openings.js';
+import { iconButton } from '../icons.js';
+import { topEdge } from '../layout.js';
 
 let menuEl = null;
 let onAfterRender = null;
 let msgTimer = null;
 
-function button(label, title, handler, className) {
-  const b = document.createElement('button');
-  b.textContent = label;
-  b.title = title;
-  if (className) b.className = className;
-  b.addEventListener('click', (e) => {
+function button(iconName, label, title, handler, className = '') {
+  return iconButton(`chip ${className}`, iconName, label, title, (e) => {
     e.stopPropagation();
     handler();
   });
-  return b;
 }
 
 // Flash a validation message (e.g. "Select exactly two lines.") in the menu.
@@ -97,7 +94,7 @@ function positionMenu() {
   const sy = (y) => canvasRect.top + y * t[3] + t[5];
   const left = sx(bb.minX);
   const above = sy(bb.minY) - menuEl.offsetHeight - 12;
-  const top = above > 8 ? above : sy(bb.maxY) + 12;
+  const top = above > topEdge() + 4 ? above : Math.min(sy(bb.maxY) + 12, window.innerHeight - menuEl.offsetHeight - 8);
   const maxLeft = window.innerWidth - menuEl.offsetWidth - 8;
   menuEl.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
   menuEl.style.top = `${top}px`;
@@ -127,16 +124,16 @@ function selectionLabel(d) {
 function openingButtons(row, placed) {
   const [{ opening: o, wall, fits }, ...others] = placed;
   const one = !others.length;
-  row.appendChild(button(one ? `${KINDS[o.kind].icon} ${KINDS[o.kind].label}` : `${placed.length} openings`,
+  row.appendChild(button(one ? KINDS[o.kind].icon : '', one ? KINDS[o.kind].label : `${placed.length} openings`,
     'Door, window, sliding door, garage door or plain opening. Click to change.', () => run(cycleOpeningKind)));
-  row.appendChild(button(`↔ ${one ? o.width : 'Width'}`, 'Width of the opening', () => run(() => editOpeningWidth())));
+  row.appendChild(button('width', one ? o.width : 'Width', 'Width of the opening', () => run(() => editOpeningWidth())));
   if (one) {
-    row.appendChild(button(o.from === 'mid' ? 'In the middle' : `${o.gap} from ${endName(wall, o.from)}`,
+    row.appendChild(button('', o.from === 'mid' ? 'In the middle' : `${o.gap} from ${endName(wall, o.from)}`,
       'Place along the wall', () => run(() => editOpeningPosition())));
   }
   if (placed.every((p) => p.opening.kind === 'door')) {
-    row.appendChild(button('⇄ Hinges', 'Hang the door on the other side', () => run(() => flipDoor('hinge'))));
-    row.appendChild(button('⇅ Swing', 'Let the door open the other way', () => run(() => flipDoor('swing'))));
+    row.appendChild(button('flip', 'Hinges', 'Hang the door on the other side', () => run(() => flipDoor('hinge'))));
+    row.appendChild(button('swing', 'Swing', 'Let the door open the other way', () => run(() => flipDoor('swing'))));
   }
   if (one && !fits) flash('This does not fit in its wall any more. Move it, or make it narrower.');
 }
@@ -156,8 +153,8 @@ function buildMenu() {
   if (d.openings.length) {
     document.body.appendChild(menuEl);
     openingButtons(row, d.openings);
-    row.appendChild(button('🗑', 'Delete (Del)', () => deleteCadSelection(), 'cm-del'));
-    row.appendChild(button('✕', 'Dismiss (Esc)', () => clearCadSelection(), 'cm-close'));
+    row.appendChild(button('remove', 'Delete', 'Delete (Del)', () => deleteCadSelection(), 'danger'));
+    row.appendChild(button('close', '', 'Close (Esc)', () => clearCadSelection(), 'plain'));
     return;
   }
 
@@ -168,69 +165,69 @@ function buildMenu() {
 
   // H / V — toggles on any selection of lines.
   if (nLines) {
-    row.appendChild(button('▬ H', d.allHorizontal ? 'Remove horizontal constraint' : 'Make horizontal',
+    row.appendChild(button('horizontal', 'Horizontal', d.allHorizontal ? 'Remove horizontal constraint' : 'Make horizontal',
       () => run(() => (d.allHorizontal ? removeAxisFromSelection('horizontal') : applyConstraint('horizontal'))),
       d.allHorizontal ? 'active' : ''));
-    row.appendChild(button('▮ V', d.allVertical ? 'Remove vertical constraint' : 'Make vertical',
+    row.appendChild(button('vertical', 'Vertical', d.allVertical ? 'Remove vertical constraint' : 'Make vertical',
       () => run(() => (d.allVertical ? removeAxisFromSelection('vertical') : applyConstraint('vertical'))),
       d.allVertical ? 'active' : ''));
   }
 
   // Pairwise line constraints.
   if (nLines === 2 && !nCircles && !nPoints) {
-    row.appendChild(button('⟂', 'Make perpendicular', () => run(() => applyConstraint('perpendicular'))));
-    row.appendChild(button('∥', 'Make parallel', () => run(() => applyConstraint('parallel'))));
+    row.appendChild(button('perpendicular', 'Perpendicular', 'Make perpendicular', () => run(() => applyConstraint('perpendicular'))));
+    row.appendChild(button('parallel', 'Parallel', 'Make parallel', () => run(() => applyConstraint('parallel'))));
   }
   if ((nLines >= 2 && !nCircles) || (nCircles >= 2 && !nLines)) {
-    row.appendChild(button('=', nCircles ? 'Equal radius' : 'Equal length', () => run(() => applyConstraint('equal'))));
+    row.appendChild(button('equal', 'Equal', nCircles ? 'Equal radius' : 'Equal length', () => run(() => applyConstraint('equal'))));
   }
 
   // Coincidence: merge two points, or stick a point onto a line.
   if (nPoints === 2 && !nLines && !nCircles) {
-    row.appendChild(button('⌖', 'Merge into one point (coincident)', () => run(() => applyConstraint('coincident'))));
+    row.appendChild(button('join', 'Join', 'Merge into one point (coincident)', () => run(() => applyConstraint('coincident'))));
   }
   if (nPoints === 1 && nLines === 1 && !nCircles) {
-    row.appendChild(button('⌖', 'Put the point on the line', () => run(() => applyConstraint('coincident'))));
+    row.appendChild(button('join', 'Put on line', 'Put the point on the line', () => run(() => applyConstraint('coincident'))));
   }
 
   // Fix — toggle on any selection of points.
   if (nPoints) {
-    row.appendChild(button('📌', d.allFixed ? 'Unfix point(s)' : 'Fix point(s) in place',
+    row.appendChild(button('lock', d.allFixed ? 'Unlock' : 'Lock', d.allFixed ? 'Unfix point(s)' : 'Fix point(s) in place',
       () => run(() => applyConstraint('fix')), d.allFixed ? 'active' : ''));
   }
 
   // Dimensions — labelled with the current measured value.
   if (nLines === 1 && !nCircles && !nPoints) {
     const len = d.sketch.lineLength(d.lines[0]);
-    row.appendChild(button(`📏 ${d.sketch.mmPerPx ? formatValue(len) : 'Length'}`, 'Dimension: length (number or expression)', () => run(() => addDimension())));
+    row.appendChild(button('measure', d.sketch.mmPerPx ? formatValue(len) : 'Length', 'Dimension: length (number or expression)', () => run(() => addDimension())));
   } else if (nPoints === 2 && !nLines && !nCircles) {
     const [p, q] = d.points;
     const dist = Math.hypot(q.x - p.x, q.y - p.y);
-    row.appendChild(button(`📏 ${d.sketch.mmPerPx ? formatValue(dist) : 'Distance'}`, 'Dimension: distance between the points', () => run(() => addDimension())));
+    row.appendChild(button('measure', d.sketch.mmPerPx ? formatValue(dist) : 'Distance', 'Dimension: distance between the points', () => run(() => addDimension())));
   } else if (nCircles === 1 && !nLines && !nPoints) {
-    row.appendChild(button(`📏 ${d.sketch.mmPerPx ? `R${formatValue(d.circles[0].r)}` : 'Radius'}`, 'Dimension: radius', () => run(() => addDimension())));
+    row.appendChild(button('measure', d.sketch.mmPerPx ? `R${formatValue(d.circles[0].r)}` : 'Radius', 'Dimension: radius', () => run(() => addDimension())));
   } else if (nLines === 2 && !nCircles && !nPoints) {
-    row.appendChild(button(`∠ ${formatValue(d.measuredAngle)}°`, 'Dimension: angle between the lines', () => run(() => addDimension())));
+    row.appendChild(button('angle', `${formatValue(d.measuredAngle)}°`, 'Dimension: angle between the lines', () => run(() => addDimension())));
   }
 
   // Walls — a toggle, and for walls their thickness and where the line is in them.
   if (nLines && !nCircles && !nPoints) {
-    row.appendChild(button('🧱 Wall', d.walls ? 'Make this a plain line again' : 'Make this a wall',
+    row.appendChild(button('wall', 'Wall', d.walls ? 'Make this a plain line again' : 'Make this a wall',
       () => run(toggleWalls), d.walls ? 'active' : ''));
     if (d.walls) {
-      row.appendChild(button(`↔ ${d.walls.expr || 'differs'}`, 'Wall thickness', () => run(() => editWallThickness())));
+      row.appendChild(button('width', d.walls.expr || 'differs', 'Wall thickness', () => run(() => editWallThickness())));
       const where = { inside: 'inside of wall', middle: 'middle of wall', outside: 'outside of wall', side: 'one side of wall' };
-      row.appendChild(button(`Line: ${where[d.walls.line] || 'differs'}`,
+      row.appendChild(button('', `Line: ${where[d.walls.line] || 'differs'}`,
         'What the line, and so its length, is measured along. Click to change.', () => run(cycleWallLine)));
       if (nLines === 1) {
-        row.appendChild(button('🚪 Door', 'Put a door here in the wall', () => run(() => startOpening('door'))));
-        row.appendChild(button('🪟 Window', 'Put a window here in the wall', () => run(() => startOpening('window'))));
+        row.appendChild(button('door', 'Door', 'Put a door here in the wall', () => run(() => startOpening('door'))));
+        row.appendChild(button('window', 'Window', 'Put a window here in the wall', () => run(() => startOpening('window'))));
       }
     }
   }
 
-  row.appendChild(button('🗑', 'Delete selected geometry (Del)', () => deleteCadSelection(), 'cm-del'));
-  row.appendChild(button('✕', 'Dismiss (Esc)', () => clearCadSelection(), 'cm-close'));
+  row.appendChild(button('remove', 'Delete', 'Delete what is selected (Del)', () => deleteCadSelection(), 'danger'));
+  row.appendChild(button('close', '', 'Close (Esc)', () => clearCadSelection(), 'plain'));
 
   document.body.appendChild(menuEl);
 }

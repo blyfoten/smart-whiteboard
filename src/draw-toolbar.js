@@ -1,8 +1,8 @@
 // src/draw-toolbar.js — contextual sub-toolbar below the top bar.
 //
-// Re-clicking the active Draw or Shapes mode button toggles this bar. It shows
-// colour swatches + a picker (both modes), and for Shapes also fill colour /
-// opacity and corner radius.
+// Re-clicking the active mode button toggles this bar. It shows colours and line
+// styles for Draw and Shapes, fill and corners for Shapes, snapping for Select and
+// the sketch and plan commands for CAD. The row scrolls sideways when it is too long.
 
 import {
   getDrawColor, setDrawColor,
@@ -20,11 +20,12 @@ import {
 import { toggleCadPanel } from './cad/cad-panel.js';
 import { exportPlan } from './cad/plan-export.js';
 import { togglePlanPanel } from './cad/open-plan.js';
+import { iconButton } from './icons.js';
 
 const LINE_STYLES = [
-  { key: 'solid', label: '—', title: 'Solid line' },
-  { key: 'dashed', label: '– –', title: 'Dashed line' },
-  { key: 'dotted', label: '· · ·', title: 'Dotted line' },
+  { key: 'solid', label: 'Solid', title: 'Solid line' },
+  { key: 'dashed', label: 'Dashed', title: 'Dashed line' },
+  { key: 'dotted', label: 'Dotted', title: 'Dotted line' },
 ];
 
 const SWATCHES = [
@@ -43,164 +44,117 @@ function el(tag, cls, text) {
   return e;
 }
 
-function colorRow() {
-  const group = el('div', 'sub-group');
-  group.appendChild(el('span', 'sub-label', 'Color'));
+function group(label, ...children) {
+  const box = el('div', 'sub-group');
+  if (label) box.appendChild(el('span', 'sub-label', label));
+  box.append(...children);
+  return box;
+}
+
+const tool = (active, ...rest) => iconButton(`tool${active ? ' active' : ''}`, ...rest);
+
+function input(type, cls, title, props, onInput) {
+  const i = Object.assign(document.createElement('input'), { type, className: cls, title, ...props });
+  i.setAttribute('aria-label', title);
+  i.addEventListener('input', () => onInput(i.value));
+  return i;
+}
+
+const isColor = (value) => /^#[0-9a-f]{6}$/i.test(value);
+
+function colorGroups() {
   const current = (getDrawColor() || '').toLowerCase();
-  SWATCHES.forEach((s) => {
+  const swatches = SWATCHES.map((s) => {
     const sw = el('button', 'swatch' + (s.value.toLowerCase() === current ? ' active' : ''));
     sw.style.background = s.value;
     sw.title = s.name;
+    sw.setAttribute('aria-label', s.name);
     sw.addEventListener('click', () => { setDrawColor(s.value); render(_mode); });
-    group.appendChild(sw);
+    return sw;
   });
-  const picker = document.createElement('input');
-  picker.type = 'color';
-  picker.className = 'sub-picker';
-  picker.title = 'Custom colour';
-  picker.value = /^#[0-9a-f]{6}$/i.test(getDrawColor()) ? getDrawColor() : '#111111';
-  picker.addEventListener('input', () => { setDrawColor(picker.value); render(_mode); });
-  group.appendChild(picker);
-
-  group.appendChild(el('span', 'sub-label', 'Line'));
-  LINE_STYLES.forEach((s) => {
-    const chip = el('button', 'sub-chip' + (getLineStyle() === s.key ? ' active' : ''), s.label);
-    chip.title = s.title;
-    chip.addEventListener('click', () => { setLineStyle(s.key); render(_mode); });
-    group.appendChild(chip);
-  });
-  return group;
+  const picker = input('color', 'sub-picker', 'Another colour', { value: isColor(getDrawColor()) ? getDrawColor() : '#111111' },
+    (value) => { setDrawColor(value); render(_mode); });
+  const lines = LINE_STYLES.map((s) => tool(getLineStyle() === s.key, s.key, s.label, s.title,
+    () => { setLineStyle(s.key); render(_mode); }));
+  return [group('Colour', ...swatches, picker), group('Line', ...lines)];
 }
 
-function shapeRow() {
-  const group = el('div', 'sub-group');
-
-  group.appendChild(el('span', 'sub-label', 'Fill'));
-  const none = el('button', 'sub-chip' + (getShapeFill() === 'none' ? ' active' : ''), 'None');
-  none.addEventListener('click', () => { setShapeFill('none'); render(_mode); });
-  group.appendChild(none);
-
-  const fillPicker = document.createElement('input');
-  fillPicker.type = 'color';
-  fillPicker.className = 'sub-picker';
-  fillPicker.title = 'Fill colour';
-  fillPicker.value = /^#[0-9a-f]{6}$/i.test(getShapeFill()) ? getShapeFill() : '#1565c0';
-  fillPicker.addEventListener('input', () => { setShapeFill(fillPicker.value); render(_mode); });
-  group.appendChild(fillPicker);
-
-  const opacity = document.createElement('input');
-  opacity.type = 'range';
-  opacity.min = '0'; opacity.max = '100'; opacity.value = String(Math.round(getFillOpacity() * 100));
-  opacity.className = 'sub-range';
-  opacity.title = 'Fill opacity';
-  opacity.addEventListener('input', () => setFillOpacity(Number(opacity.value) / 100));
-  group.appendChild(opacity);
-
-  group.appendChild(el('span', 'sub-label', 'Corners'));
-  const corners = document.createElement('input');
-  corners.type = 'range';
-  corners.min = '0'; corners.max = '40'; corners.value = String(getCornerRadius());
-  corners.className = 'sub-range';
-  corners.title = 'Rounded-rectangle corner radius';
-  corners.addEventListener('input', () => setCornerRadius(Number(corners.value)));
-  group.appendChild(corners);
-
-  return group;
+function shapeGroups() {
+  const none = tool(getShapeFill() === 'none', 'close', 'No fill', 'Only the outline', () => { setShapeFill('none'); render(_mode); });
+  const picker = input('color', 'sub-picker', 'Fill colour', { value: isColor(getShapeFill()) ? getShapeFill() : '#1565c0' },
+    (value) => { setShapeFill(value); render(_mode); });
+  const opacity = input('range', 'sub-range', 'How solid the fill is', { min: '0', max: '100', value: String(Math.round(getFillOpacity() * 100)) },
+    (value) => setFillOpacity(Number(value) / 100));
+  const corners = input('range', 'sub-range', 'How round the corners of rectangles are', { min: '0', max: '40', value: String(getCornerRadius()) },
+    (value) => setCornerRadius(Number(value)));
+  return [group('Fill', none, picker, opacity), group('Round corners', corners)];
 }
 
-// A small on/off toggle chip bound to a getter/setter ('on'/'off').
-function toggleChip(label, title, get, set) {
-  const chip = el('button', 'sub-chip' + (get() === 'on' ? ' active' : ''), label);
-  chip.title = title;
-  chip.addEventListener('click', () => { set(get() === 'on' ? 'off' : 'on'); render(_mode); });
-  return chip;
-}
-
-function selectRow() {
-  const group = el('div', 'sub-group');
-  group.appendChild(el('span', 'sub-label', 'Snap'));
-  group.appendChild(toggleChip('Align', 'Align moves & resizes to other objects', getSnapMove, setSnapMove));
-  group.appendChild(toggleChip('⟂ Nodes', 'Snap a dragged node so a near-straight segment becomes horizontal/vertical', getSnapNodeOrtho, setSnapNodeOrtho));
-  return group;
+function selectGroups() {
+  const toggle = (iconName, label, title, get, set) => tool(get() === 'on', iconName, label, title,
+    () => { set(get() === 'on' ? 'off' : 'on'); render(_mode); });
+  return [group('Snap',
+    toggle('align', 'Align', 'Align moves & resizes to other objects', getSnapMove, setSnapMove),
+    toggle('straighten', 'Straighten', 'Snap a dragged corner so that a nearly straight line becomes horizontal or vertical', getSnapNodeOrtho, setSnapNodeOrtho))];
 }
 
 // CAD mode: constraint & dimension commands acting on the current CAD
-// selection (tap entities in CAD mode to select), plus the sketch panel.
-function cadRow() {
-  const group = el('div', 'sub-group');
-  const feedback = el('span', 'cad-feedback');
-
-  const cmd = (label, title, fn) => {
-    const chip = el('button', 'sub-chip', label);
-    chip.title = title;
-    chip.addEventListener('click', () => {
-      const err = fn();
-      feedback.textContent = err || '';
-    });
-    group.appendChild(chip);
-    return chip;
+// selection (tap entities in CAD mode to select), plus the sketch panel. What a
+// plan is made with comes first: on a phone the rest is reached by scrolling.
+function cadGroups(feedback) {
+  const cmd = (iconName, label, title, fn, data = {}) => {
+    const btn = tool(false, iconName, label, title, () => { feedback.textContent = fn() || ''; });
+    Object.assign(btn.dataset, data);
+    return btn;
   };
-
-  group.appendChild(el('span', 'sub-label', 'Constrain'));
-  cmd('▬ H', 'Make selected line(s) horizontal', () => applyConstraint('horizontal'));
-  cmd('▮ V', 'Make selected line(s) vertical', () => applyConstraint('vertical'));
-  cmd('⟂', 'Make two selected lines perpendicular', () => applyConstraint('perpendicular'));
-  cmd('∥', 'Make two selected lines parallel', () => applyConstraint('parallel'));
-  cmd('=', 'Equal length (lines) or radius (circles)', () => applyConstraint('equal'));
-  cmd('⌖', 'Coincident: merge two points, or stick a point on a line', () => applyConstraint('coincident'));
-  cmd('📌', 'Fix/unfix selected point(s) in place', () => applyConstraint('fix'));
-
-  group.appendChild(el('span', 'sub-label', 'Dimension'));
-  cmd('📏', 'Dimension: line length, point distance, circle radius, or angle between two lines — accepts parameter expressions', () => addDimension());
-
-  group.appendChild(el('span', 'sub-label', 'Plan'));
-  cmd('📂 Open plan', 'Go on drawing in an existing plan: a scan, photo, PDF or saved plan', () => togglePlanPanel());
-  cmd('🖼️ Scan', 'Show or hide the picture under the plan', toggleScan).dataset.scan = '';
-  cmd('🧱 Walls', 'Make the selected lines walls, or all lines if none are selected', toggleWalls);
-  cmd('🚪 Door', 'Put a door in a wall: tap the wall, or draw along it', () => startOpening('door')).dataset.opening = 'door';
-  cmd('🪟 Window', 'Put a window in a wall: tap the wall, or draw along it', () => startOpening('window')).dataset.opening = 'window';
-  const download = (label, title, format) => {
-    const chip = el('button', 'sub-chip', label);
-    chip.title = title;
-    chip.addEventListener('click', async () => {
-      if (chip.disabled) return;
-      chip.disabled = true;
+  const constrain = (iconName, label, title, type = iconName) => cmd(iconName, label, title, () => applyConstraint(type));
+  const download = (iconName, label, title, format) => {
+    const btn = tool(false, iconName, label, title, async () => {
+      btn.disabled = true;
       feedback.textContent = '';
       feedback.textContent = (await exportPlan(format)) || '';
-      chip.disabled = false;
+      btn.disabled = false;
     });
-    group.appendChild(chip);
+    return btn;
   };
-  download('⬇ DXF', 'Download the plan as DXF, for any CAD program', 'dxf');
-  download('⬇ DWG', 'Download the plan as DWG, for AutoCAD', 'dwg');
-  download('🏠 3D', 'Show the plan in 3D, in a new tab', '3d');
 
-  const panelBtn = el('button', 'sub-chip', 'ƒx Sketch');
-  panelBtn.title = 'Parameters, constraints & solve status';
-  panelBtn.addEventListener('click', () => toggleCadPanel());
-  group.appendChild(panelBtn);
-
-  // Live solve/DOF status so over-/fully-constrained is visible at a glance.
-  const status = el('span', 'cad-toolbar-status');
-  status.id = 'cad-toolbar-status';
-  _updateCadStatusEl(status);
-  group.appendChild(status);
-  const hint = el('span', 'cad-feedback');
-  hint.id = 'cad-toolbar-hint';
-  group.appendChild(hint);
-  group.appendChild(feedback);
-  updateScanChip(group);
-  return group;
+  return [
+    group('',
+      cmd('open', 'Open plan', 'Go on drawing in an existing plan: a scan, photo, PDF or saved plan', () => togglePlanPanel()),
+      cmd('scan', 'Scan', 'Show or hide the picture under the plan', toggleScan, { scan: '' }),
+      cmd('wall', 'Walls', 'Make the selected lines walls, or all lines if none are selected', toggleWalls),
+      cmd('door', 'Door', 'Put a door in a wall: tap the wall, or draw along it', () => startOpening('door'), { opening: 'door' }),
+      cmd('window', 'Window', 'Put a window in a wall: tap the wall, or draw along it', () => startOpening('window'), { opening: 'window' })),
+    group('',
+      cmd('measure', 'Dimension', 'Give a length, a distance between two points, a radius or an angle its real size. Takes 3500, 3,5 m or 350 cm', () => addDimension())),
+    group('',
+      constrain('horizontal', 'Horizontal', 'Make the selected lines horizontal'),
+      constrain('vertical', 'Vertical', 'Make the selected lines vertical'),
+      constrain('perpendicular', 'Right angle', 'Make two selected lines perpendicular'),
+      constrain('parallel', 'Parallel', 'Make two selected lines parallel'),
+      constrain('equal', 'Equal', 'The same length for lines, or radius for circles'),
+      constrain('join', 'Join', 'Merge two points, or put a point on a line', 'coincident'),
+      constrain('lock', 'Lock', 'Hold the selected points in place, or let go of them', 'fix')),
+    group('',
+      download('file', 'DXF', 'Download the plan as DXF, for any CAD program', 'dxf'),
+      download('file', 'DWG', 'Download the plan as DWG, for AutoCAD', 'dwg'),
+      download('cube', '3D', 'Show the plan in 3D, in a new tab', '3d')),
+    group('',
+      cmd('details', 'Details', 'Parameters, constraints and whether the sketch is fully constrained', () => toggleCadPanel())),
+  ];
 }
 
-// The status span is re-created on every toolbar render, so the single
-// module-level onCadChanged subscription looks it up by id each time.
+// The elements are re-created on every render, so the single module-level
+// onCadChanged subscription looks them up by id each time.
 function _updateCadStatus() {
   const status = document.getElementById('cad-toolbar-status');
   if (status) _updateCadStatusEl(status);
   const placing = getPlacing();
   const hint = document.getElementById('cad-toolbar-hint');
   if (hint) hint.textContent = placing.hint;
+  // Whatever a command complained about has been dealt with, or left behind.
+  const feedback = document.querySelector('#sub-toolbar .cad-feedback');
+  if (feedback) feedback.textContent = '';
   updateScanChip(document);
   document.querySelectorAll('#sub-toolbar [data-opening]').forEach((chip) => {
     chip.classList.toggle('active', chip.dataset.opening === placing.kind);
@@ -217,29 +171,43 @@ function updateScanChip(root) {
 
 function _updateCadStatusEl(status) {
   const sketch = getSketch();
-  if (sketch.isEmpty()) { status.textContent = ''; return; }
-  const s = getSolveStatus();
-  if (!s.ok) { status.textContent = '⚠ conflict'; status.style.color = '#c92a2a'; return; }
+  const say = (text, cls = '') => {
+    status.textContent = text;
+    status.className = `cad-toolbar-status ${cls}`;
+  };
+  if (sketch.isEmpty()) { say(''); return; }
+  if (!getSolveStatus().ok) { say('⚠ conflict', 'bad'); return; }
   const dof = sketch.degreesOfFreedom();
-  status.style.color = dof <= 0 ? '#2b8a3e' : '#666';
-  status.textContent = dof <= 0 ? '✓ fully constrained' : `${dof} DOF`;
+  if (dof <= 0) say('✓ fully constrained', 'good');
+  else say(`${dof} DOF`);
 }
 onCadChanged(_updateCadStatus);
 
 function render(mode) {
   const bar = document.getElementById('sub-toolbar');
   if (!bar) return;
-  bar.innerHTML = '';
-  if (mode === 'select') {
-    bar.appendChild(selectRow());
-    return;
-  }
+  const before = bar.dataset.mode === mode ? bar.querySelector('.sub-row') : null;
+  const scrolled = before ? before.scrollLeft : 0;
+  bar.dataset.mode = mode;
+  const row = el('div', 'sub-row');
+  bar.replaceChildren(row);
   if (mode === 'cad') {
-    bar.appendChild(cadRow());
-    return;
+    // Messages get a line of their own, so that they show however far the row is scrolled.
+    const hint = el('div', 'sub-message');
+    hint.id = 'cad-toolbar-hint';
+    const feedback = el('div', 'sub-message cad-feedback');
+    feedback.setAttribute('role', 'status');
+    const status = el('span', 'cad-toolbar-status');
+    status.id = 'cad-toolbar-status';
+    row.append(...cadGroups(feedback), status);
+    bar.append(hint, feedback);
+    _updateCadStatus();
+  } else if (mode === 'select') {
+    row.append(...selectGroups());
+  } else {
+    row.append(...colorGroups(), ...(mode === 'shapes' ? shapeGroups() : []));
   }
-  bar.appendChild(colorRow());
-  if (mode === 'shapes') bar.appendChild(shapeRow());
+  row.scrollLeft = scrolled;
 }
 
 export function isSubToolbarOpen() {
@@ -254,8 +222,6 @@ export function showSubToolbar(mode) {
   _mode = mode;
   render(mode);
   bar.classList.remove('hidden');
-  const container = document.getElementById('container');
-  if (container) container.classList.add('subbar-open');
 }
 
 // Toggle the bar for a mode. Returns true if it ended up open.
@@ -271,7 +237,5 @@ export function toggleSubToolbar(mode) {
 export function hideSubToolbar() {
   const bar = document.getElementById('sub-toolbar');
   if (bar) bar.classList.add('hidden');
-  const container = document.getElementById('container');
-  if (container) container.classList.remove('subbar-open');
   _mode = null;
 }

@@ -7,6 +7,7 @@
 // fails the picture stays, to draw over by hand.
 
 import { getCanvas } from '../canvas.js';
+import { iconButton } from '../icons.js';
 import { freeArea } from '../board-view.js';
 import { getSketch, setScan, replaceSketch } from './cad-mode.js';
 import { sketchOfPlan } from './import-plan.js';
@@ -214,13 +215,10 @@ async function refreshList() {
 }
 
 function build() {
-  _panel = el('div', 'hidden');
+  _panel = el('div', 'panel hidden');
   _panel.id = 'plan-panel';
-  const header = el('div', 'cad-panel-header');
-  const close = el('button', 'cad-del', '✕');
-  close.title = 'Close';
-  close.addEventListener('click', () => togglePlanPanel(false));
-  header.append(el('span', '', 'Open a plan'), close);
+  const header = el('div', 'panel-header');
+  header.append(el('h2', '', 'Open a plan'), iconButton('chip plain', 'close', '', 'Close', () => togglePlanPanel(false)));
 
   const input = el('input');
   input.type = 'file';
@@ -231,13 +229,12 @@ function build() {
     input.value = '';
     if (file) read(file);
   });
-  const choose = el('button', 'cad-add', 'Choose a scan, photo or PDF');
-  choose.addEventListener('click', () => input.click());
+  const choose = iconButton('chip', 'open', 'Choose a scan, photo or PDF', '', () => input.click());
 
   _status = el('div', 'plan-status');
   _status.setAttribute('role', 'status');
   _list = el('div');
-  _panel.append(header, choose, input, _status, el('div', 'cad-section-title', 'Plans saved in scan2cad'), _list);
+  _panel.append(header, choose, input, _status, el('h3', '', 'Plans saved in scan2cad'), _list);
   document.getElementById('container').appendChild(_panel);
 }
 

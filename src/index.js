@@ -2,7 +2,6 @@
 
 import './fabric-defaults.js';
 import { getCanvas, resizeCanvas } from './canvas.js';
-import { initializeSpeechRecognition } from './speech.js';
 import { initializeModelSelectionUI, setupCanvasEventListeners, initializeEventListeners } from './ui.js';
 import { initModes } from './modes.js';
 import { initOutputPanel } from './output.js';
@@ -23,28 +22,21 @@ import { initCadMenu } from './cad/cad-menu.js';
 import { getMode } from './modes.js';
 import { initDebugCapture } from './debug-capture.js';
 import { initDebugPanel } from './debug-panel.js';
+import { initIcons } from './icons.js';
+import { initLayout } from './layout.js';
+import { initZoom } from './zoom.js';
 
 // Before anything else: start recording console errors and unhandled rejections.
 // When the user later says "that's broken", this buffer is the evidence handed
 // to the backend coding agent — including anything thrown during start-up.
 initDebugCapture();
 
-function handleCommand(command) {
-  const canvas = getCanvas();
-  if (command.includes('clear') && canvas) {
-    canvas.clear();
-    canvas.backgroundColor = 'white';
-    canvas.requestRenderAll();
-  } else if (command.includes('solve equation')) {
-    solveEquation();
-  } else {
-    alert('Command not recognized.');
-  }
-}
-
 document.addEventListener('DOMContentLoaded', () => {
   const status = document.getElementById('status');
   try {
+    initIcons();
+    initLayout();
+
     // Restore saved preferences onto the controls before any module reads them.
     initStatePersistence();
 
@@ -58,6 +50,7 @@ document.addEventListener('DOMContentLoaded', () => {
       initModes(canvas);
       initDrawSettings(); // restore pen/shape colour, fill, corner radius
       initConnectors(canvas); // arrows between shapes follow them
+      initZoom(canvas); // zoom buttons and the mouse wheel
       initMoveSnap(canvas); // align-to-objects snapping while moving (toggleable)
       initGraphResize(canvas); // re-render graphs crisply when resized
       initEquationSelection(canvas); // selecting an equation shows the action menu
@@ -79,7 +72,6 @@ document.addEventListener('DOMContentLoaded', () => {
       throw new Error('getCanvas() returned null — Fabric canvas not initialized.');
     }
 
-    initializeSpeechRecognition(handleCommand);
     initializeModelSelectionUI();
     initializeEventListeners();
     initOutputPanel();
@@ -98,7 +90,6 @@ document.addEventListener('DOMContentLoaded', () => {
     console.error('Initialization error:', err);
     if (status) {
       status.textContent = 'Init error: ' + (err && err.message ? err.message : err);
-      status.style.color = 'red';
     }
   }
 });
