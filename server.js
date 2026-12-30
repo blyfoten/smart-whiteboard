@@ -206,6 +206,10 @@ app.get('/models', (req, res) => res.json(catalogue.publicCatalogue()));
 const { attachDebugRoutes } = require('./debug-routes');
 attachDebugRoutes(app, { limiter: aiLimiter });
 
+// Boards kept on the server, one set per signed-in person — see board-routes.js.
+const { attachBoardRoutes } = require('./board-routes');
+attachBoardRoutes(app);
+
 // Walls drawn on the board as DXF, DWG or a 3D view — see plan-routes.js.
 const { attachPlanRoutes } = require('./plan-routes');
 attachPlanRoutes(app, { limiter: rateLimit({ windowMs: 60 * 1000, max: 30 }) });

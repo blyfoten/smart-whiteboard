@@ -1771,6 +1771,14 @@ export function getSketchJSON() {
   return _sketch.isEmpty() && !_sketch.params.length && !_sketch.scan ? null : _sketch.toJSON();
 }
 
+// Where the picture under the sketch goes, also before it has loaded.
+export function scanBounds() {
+  const { scan } = _sketch;
+  if (!scan || scan.hidden) return null;
+  const u = _sketch.mmPerPx || 1;
+  return { left: scan.x / u, top: scan.y / u, width: scan.width / u, height: scan.height / u };
+}
+
 export function loadSketchJSON(data) {
   _sketch = data ? Sketch.fromJSON(data) : new Sketch();
   _selection = [];

@@ -128,3 +128,6 @@ dist
 
 # Debug-agent session transcripts (debug/sessions.js)
 .debug-sessions/
+
+# Saved boards (board-store.js)
+.boards/

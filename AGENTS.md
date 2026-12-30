@@ -28,7 +28,8 @@ for the online code agent.
    answers `unknown action: <name>` — declared but dead. Before committing,
    `search_code` your new tool name and check it appears in all three.
 2. **Object properties that must survive save/load** belong in `EXTRA_PROPS` in
-   `src/boards.js`, or serialization drops them. State that lives outside the
+   `src/boards.js`, or serialization drops them. What is saved must come out the same when
+   nothing was changed: a difference counts as a change and is sent to every device. State that lives outside the
    Fabric object list registers with `registerBoardExtension`.
 3. **The CAD sketch model is the source of truth.** Fabric objects in CAD mode
    are a disposable rendering, rebuilt after every solve — change the model, not
@@ -38,7 +39,7 @@ for the online code agent.
    `sceneRadius` and feed input through `toSketch`; reading `_sketch.point()`
    for drawing works until the sketch gets a scale, and then breaks.
 5. **The pure modules are unit-tested** (`shape-classifier.js`, `cad/expr.js`,
-   `cad/sketch.js`, `cad/solver.js`, `cad/walls.js`, `cad/openings.js`, `cad/import-plan.js`, `debug/bug-report.js`,
+   `cad/sketch.js`, `cad/solver.js`, `cad/walls.js`, `cad/openings.js`, `cad/import-plan.js`, `board-merge.js`, `debug/bug-report.js`,
    `debug/workspace.js`). Change one, add a test.
 
 6. **Change existing objects through `change()`** (`src/history.js`), not with a bare
