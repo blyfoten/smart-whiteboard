@@ -22,7 +22,7 @@
 import { Line as FabricLine, Circle as FabricCircle, Path as FabricPath, FabricText, FabricImage } from 'fabric';
 import { classifyStroke, pathToPoints, MIN_SIZE } from '../shape-classifier.js';
 import { pointerSlop } from '../pointer.js';
-import { Sketch } from './sketch.js';
+import { Sketch, SNAP_MERGE } from './sketch.js';
 import { solveSketch } from './solver.js';
 import { isLiteral } from './expr.js';
 import { wallsOf, wallCandidates, outerLines, planLayout, namesOf, roomAt, OUTER_WALL, INNER_WALL } from './walls.js';
@@ -51,7 +51,6 @@ const POINT_R = 4;
 const HIT_POINT = 18;   // px: click-select radius for points
 const HIT_EDGE = 16;    // px: click-select distance for lines/circles
 const HIT_DIM = 24;     // px: click radius for dimension labels
-const SNAP_MERGE = 14;  // px: endpoint drawn near an existing point merges
 const HIT_WALL = 40;    // px: how far beside a wall a door may be put with the pen
 const SNAP_ONLINE = 10; // px: endpoint drawn near an existing line sticks to it
 

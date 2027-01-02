@@ -47,6 +47,7 @@ const SHAPES = {
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   file: '<path d="M6 3.5h8l4.5 4.5v12.5H6zM14 3.5V8h4.5M12 11v6M9.5 14.5L12 17l2.5-2.5"/>',
   cube: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  part: '<path d="M3.5 14.5l7-4h10l-7 4zM3.5 14.5V18h10v-3.5M13.5 18l7-4v-3.5M12 7.5v-5M9.5 5L12 2.5 14.5 5"/>',
   details: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
   flip: '<path d="M12 4v16" stroke-dasharray="2.5 2.5"/><path d="M8.5 8L3.5 16h5zM15.5 8l5 8h-5z"/>',
   swing: '<path d="M4 12h16" stroke-dasharray="2.5 2.5"/><path d="M8 8.5l8-5v5zM8 15.5l8 5v-5z"/>',

@@ -214,6 +214,10 @@ attachBoardRoutes(app);
 const { attachPlanRoutes } = require('./plan-routes');
 attachPlanRoutes(app, { limiter: rateLimit({ windowMs: 60 * 1000, max: 30 }) });
 
+// Outlines drawn on the board as a solid part — see part-routes.js.
+const { attachPartRoutes } = require('./part-routes');
+attachPartRoutes(app, { limiter: rateLimit({ windowMs: 60 * 1000, max: 60 }) });
+
 // Shared handler for vision extraction across providers.
 async function handleExtract(req, res, providerName) {
     const { image, tier } = req.body;

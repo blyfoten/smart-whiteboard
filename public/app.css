@@ -154,10 +154,12 @@ input[type=text], input:not([type]), select {
 .boards-deleted .board-row { padding-right: 6px; }
 .boards-deleted .board-name { padding-left: 0; }
 
-#cad-panel, #plan-panel { right: 0; width: 280px; max-height: calc(100% - var(--top) - 60px); overflow-y: auto; border-width: 0 0 1px 1px; border-radius: 0 0 0 12px; padding: 8px 14px 14px; }
-#cad-panel .panel-header, #plan-panel .panel-header { margin: 0 -8px 6px 0; }
+#cad-panel, #plan-panel, #part-panel { right: 0; width: 280px; max-height: calc(100% - var(--top) - 60px); overflow-y: auto; border-width: 0 0 1px 1px; border-radius: 0 0 0 12px; padding: 8px 14px 14px; }
+#cad-panel .panel-header, #plan-panel .panel-header, #part-panel .panel-header { margin: 0 -8px 6px 0; }
 .cad-status, .plan-status { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
 .plan-status { margin-top: 10px; }
+.part-picture { display: block; width: 100%; margin-top: 10px; }
+.part-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .plan-note { color: var(--muted); margin-top: 4px; }
 .cad-status-good { color: var(--good); }
 .cad-status-bad { color: var(--bad); }
@@ -256,7 +258,7 @@ input[type=text], input:not([type]), select {
   .cad-toolbar-status { padding-right: 8px; }
   #boards-panel:not(.collapsed) ~ #zoom { left: 10px; }
   #boards-panel { width: 280px; z-index: 104; }
-  #cad-panel, #plan-panel { width: 300px; z-index: 103; }
+  #cad-panel, #plan-panel, #part-panel { width: 300px; z-index: 103; }
   #output-panel:not(.collapsed) { left: 10px; width: auto; max-width: none; max-height: 35vh; }
   #debug-panel { left: 0; width: 100%; z-index: 102; }
 }

@@ -44,6 +44,9 @@
 import { evaluateExpression, isLiteral } from './expr.js';
 import { countFreedoms } from './solver.js';
 
+// px on the screen: an end drawn this near an existing point joins it.
+export const SNAP_MERGE = 14;
+
 export const DIMENSION_TYPES = ['distance', 'radius', 'angle', 'offset'];
 
 // --- offset geometry helpers (module-private; used by Sketch#offsetChain) ---
