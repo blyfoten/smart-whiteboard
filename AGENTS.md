@@ -39,7 +39,7 @@ for the online code agent.
    `sceneRadius` and feed input through `toSketch`; reading `_sketch.point()`
    for drawing works until the sketch gets a scale, and then breaks.
 5. **The pure modules are unit-tested** (`shape-classifier.js`, `cad/expr.js`,
-   `cad/sketch.js`, `cad/solver.js`, `cad/walls.js`, `cad/openings.js`, `cad/import-plan.js`, `board-merge.js`, `debug/bug-report.js`,
+   `cad/sketch.js`, `cad/solver.js`, `cad/walls.js`, `cad/openings.js`, `cad/import-plan.js`, `cad/part.js`, `board-merge.js`, `debug/bug-report.js`,
    `debug/workspace.js`). Change one, add a test.
 
 6. **Change existing objects through `change()`** (`src/history.js`), not with a bare

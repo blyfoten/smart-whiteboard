@@ -20,6 +20,7 @@ import {
 import { toggleCadPanel } from './cad/cad-panel.js';
 import { exportPlan } from './cad/plan-export.js';
 import { togglePlanPanel } from './cad/open-plan.js';
+import { togglePartPanel } from './cad/part-panel.js';
 import { iconButton } from './icons.js';
 
 const LINE_STYLES = [
@@ -102,6 +103,11 @@ function selectGroups() {
 // selection (tap entities in CAD mode to select), plus the sketch panel. What a
 // plan is made with comes first: on a phone the rest is reached by scrolling.
 function cadGroups(feedback) {
+  // The side panels share one place.
+  const panel = (toggle) => () => {
+    [toggleCadPanel, togglePlanPanel, togglePartPanel].filter((t) => t !== toggle).forEach((t) => t(false));
+    toggle();
+  };
   const cmd = (iconName, label, title, fn, data = {}) => {
     const btn = tool(false, iconName, label, title, () => { feedback.textContent = fn() || ''; });
     Object.assign(btn.dataset, data);
@@ -120,7 +126,7 @@ function cadGroups(feedback) {
 
   return [
     group('',
-      cmd('open', 'Open plan', 'Go on drawing in an existing plan: a scan, photo, PDF or saved plan', () => togglePlanPanel()),
+      cmd('open', 'Open plan', 'Go on drawing in an existing plan: a scan, photo, PDF or saved plan', panel(togglePlanPanel)),
       cmd('scan', 'Scan', 'Show or hide the picture under the plan', toggleScan, { scan: '' }),
       cmd('wall', 'Walls', 'Make the selected lines walls, or all lines if none are selected', toggleWalls),
       cmd('door', 'Door', 'Put a door in a wall: tap the wall, or draw along it', () => startOpening('door'), { opening: 'door' }),
@@ -140,7 +146,9 @@ function cadGroups(feedback) {
       download('file', 'DWG', 'Download the plan as DWG, for AutoCAD', 'dwg'),
       download('cube', '3D', 'Show the plan in 3D, in a new tab', '3d')),
     group('',
-      cmd('details', 'Details', 'Parameters, constraints and whether the sketch is fully constrained', () => toggleCadPanel())),
+      cmd('part', 'Part', 'Give the outline a thickness, and download it as STEP, STL or 3MF', panel(togglePartPanel))),
+    group('',
+      cmd('details', 'Details', 'Parameters, constraints and whether the sketch is fully constrained', panel(toggleCadPanel))),
   ];
 }
 

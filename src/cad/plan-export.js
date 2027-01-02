@@ -7,12 +7,14 @@ import { getSketch, getSolveStatus } from './cad-mode.js';
 import { planOf } from './walls.js';
 import { listBoards, getCurrentBoardId } from '../boards.js';
 
-function boardName() {
-  const board = listBoards().find((b) => b.id === getCurrentBoardId());
-  return (board && board.name) || 'Plan';
+const given = () => (listBoards().find((b) => b.id === getCurrentBoardId()) || {}).name;
+
+// What to call a file: the board's name, without what a file name can't have.
+export function boardName(otherwise) {
+  return (given() || '').replace(/[\\/:*?"<>|]+/g, ' ').trim() || otherwise;
 }
 
-function save(blob, filename) {
+export function save(blob, filename) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename;
@@ -34,7 +36,7 @@ export async function exportPlan(format) {
     tab.document.title = '3D view';
     tab.document.body.textContent = 'Making the 3D view…';
   }
-  const name = boardName();
+  const name = given() || 'Plan';
   try {
     const res = await fetch('/cad/export', {
       method: 'POST',
@@ -43,7 +45,7 @@ export async function exportPlan(format) {
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || `The server answered ${res.status}.`);
     if (tab) tab.location.replace((await res.json()).url);
-    else save(await res.blob(), `${name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Plan'}.${format}`);
+    else save(await res.blob(), `${boardName('Plan')}.${format}`);
     return null;
   } catch (e) {
     if (tab) tab.close();
